@@ -7,7 +7,8 @@ const { spawn } = require('node:child_process')
 const { pathToFileURL } = require('node:url')
 const { app, BrowserWindow, dialog, ipcMain } = require('electron')
 const { Store } = require('../src/store.cjs')
-const { OllamaClient, normalizeBaseUrl } = require('../src/ollama.cjs')
+const { OllamaClient, normalizeBaseUrl, recommendModelForMemory } = require('../src/ollama.cjs')
+const { AirLLMClient } = require('../src/airllm.cjs')
 const { TOOL_DEFINITIONS, executeToolCall } = require('../src/tools.cjs')
 const { inspectGguf } = require('../src/gguf.cjs')
 const { LocalPalaceClient, normalizeLocalPalaceUrl } = require('../src/localpalace.cjs')
@@ -21,6 +22,7 @@ if (isSelfCheck && process.env.LOAM_SELF_CHECK_USER_DATA) {
 
 let mainWindow
 let store
+let airllmClientInstance = null
 const activeChats = new Map()
 let localPalaceStartPromise = null
 const MAX_TOOL_ROUNDS = 3
@@ -35,6 +37,21 @@ function assertTrustedSender(event) {
 
 function clientForSettings() {
   return new OllamaClient(store.getSetting('ollamaBaseUrl') || 'http://127.0.0.1:11434')
+}
+
+function airllmClient() {
+  if (airllmClientInstance) return airllmClientInstance
+  const sourcePath = store.getSetting('airllmSourcePath') || path.resolve(__dirname, '..', '..', 'airllm-main')
+  airllmClientInstance = new AirLLMClient({
+    python: store.getSetting('airllmPython') || 'python',
+    model: store.getSetting('airllmModel') || '',
+    sourcePath: fs.existsSync(path.join(sourcePath, 'air_llm')) ? sourcePath : '',
+  })
+  return airllmClientInstance
+}
+
+function backendName(backend) {
+  return backend === 'localpalace' ? 'LocalPalace' : backend === 'airllm' ? 'AirLLM' : 'Ollama'
 }
 
 function inferenceBackend() {
@@ -114,6 +131,9 @@ function registerIpc() {
       inferenceBackend: inferenceBackend(),
       localPalaceBaseUrl: store.getSetting('localPalaceBaseUrl') || 'http://127.0.0.1:8000',
       ollamaBaseUrl: store.getSetting('ollamaBaseUrl') || 'http://127.0.0.1:11434',
+      airllmModel: store.getSetting('airllmModel') || '',
+      airllmPython: store.getSetting('airllmPython') || 'python',
+      airllmSourcePath: store.getSetting('airllmSourcePath') || path.resolve(__dirname, '..', '..', 'airllm-main'),
       reasoningPasses: store.getSetting('reasoningPasses') || 1,
       agentName: store.getSetting('agentName') || 'Loam',
       systemPrompt: store.getSetting('systemPrompt') || 'You are Loam, a careful local coding assistant. Ask before changing files or running commands.',
@@ -123,27 +143,42 @@ function registerIpc() {
 
   handle('settings:save', async (settings) => {
     if (!settings || typeof settings !== 'object') throw new Error('Settings are required.')
-    const backend = settings.inferenceBackend === 'ollama' ? 'ollama' : 'localpalace'
+    const backend = ['localpalace', 'ollama', 'airllm'].includes(settings.inferenceBackend) ? settings.inferenceBackend : 'localpalace'
     const localPalaceBaseUrl = normalizeLocalPalaceUrl(settings.localPalaceBaseUrl || 'http://127.0.0.1:8000')
     const baseUrl = normalizeBaseUrl(settings.ollamaBaseUrl)
+    const airllmModel = String(settings.airllmModel || '').trim().slice(0, 500)
+    const airllmPython = String(settings.airllmPython || 'python').trim().slice(0, 500) || 'python'
+    const airllmSourcePath = String(settings.airllmSourcePath || '').trim().slice(0, 1000)
+    if (backend === 'airllm' && !airllmModel) throw new Error('Enter a Hugging Face model ID or local AirLLM model directory.')
     const reasoningPasses = normalizeReviewPasses(settings.reasoningPasses ?? 1)
     const agentName = String(settings.agentName || 'Loam').trim().slice(0, 60) || 'Loam'
     const systemPrompt = String(settings.systemPrompt || '').trim()
     if (!systemPrompt || systemPrompt.length > 8000) throw new Error('System prompt must be between 1 and 8,000 characters.')
     const knownTools = new Set(TOOL_DEFINITIONS.map((tool) => tool.function.name))
     if (!Array.isArray(settings.allowedTools) || settings.allowedTools.some((tool) => !knownTools.has(tool))) throw new Error('The tool permission list is invalid.')
+    airllmClientInstance?.stop()
+    airllmClientInstance = null
     store.setSetting('ollamaBaseUrl', baseUrl)
     store.setSetting('localPalaceBaseUrl', localPalaceBaseUrl)
     store.setSetting('inferenceBackend', backend)
+    store.setSetting('airllmModel', airllmModel)
+    store.setSetting('airllmPython', airllmPython)
+    store.setSetting('airllmSourcePath', airllmSourcePath)
     store.setSetting('reasoningPasses', reasoningPasses)
     store.setSetting('agentName', agentName)
     store.setSetting('systemPrompt', systemPrompt)
     store.setSetting('allowedTools', [...new Set(settings.allowedTools)])
-    return { inferenceBackend: backend, localPalaceBaseUrl, ollamaBaseUrl: baseUrl, reasoningPasses, agentName, systemPrompt, allowedTools: [...new Set(settings.allowedTools)] }
+    return { inferenceBackend: backend, localPalaceBaseUrl, ollamaBaseUrl: baseUrl, airllmModel, airllmPython, airllmSourcePath, reasoningPasses, agentName, systemPrompt, allowedTools: [...new Set(settings.allowedTools)] }
   })
 
-  handle('provider:models', async () => inferenceBackend() === 'localpalace' ? (await ensureLocalPalace()).listModels() : clientForSettings().listModels())
-  handle('provider:check', async () => inferenceBackend() === 'localpalace' ? (await ensureLocalPalace()).checkConnection() : clientForSettings().checkConnection())
+  handle('provider:models', async () => {
+    if (inferenceBackend() === 'localpalace') return (await ensureLocalPalace()).listModels()
+    if (inferenceBackend() === 'airllm') return airllmClient().listModels()
+    const models = await clientForSettings().listModels()
+    const recommended = recommendModelForMemory(models, { totalMemoryBytes: os.totalmem(), freeMemoryBytes: os.freemem() })
+    return models.map((model) => ({ ...model, recommended: model.name === recommended }))
+  })
+  handle('provider:check', async () => inferenceBackend() === 'localpalace' ? (await ensureLocalPalace()).checkConnection() : inferenceBackend() === 'airllm' ? airllmClient().checkConnection() : clientForSettings().checkConnection())
   handle('gguf:inspect', async () => {
     const choice = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
@@ -229,7 +264,7 @@ function registerIpc() {
     const backend = inferenceBackend()
     const state = { controller, backend }
     activeChats.set(sessionId, state)
-    const assistantMessage = store.addMessage(sessionId, 'assistant', '', { status: 'streaming', provider: backend === 'localpalace' ? 'LocalPalace' : 'Ollama' })
+    const assistantMessage = store.addMessage(sessionId, 'assistant', '', { status: 'streaming', provider: backendName(backend) })
     sendToRenderer('chat:assistant-start', { sessionId, message: assistantMessage })
     let completeText = ''
 
@@ -277,6 +312,44 @@ function registerIpc() {
         })
         sendToRenderer('chat:assistant-finish', { sessionId, messageId: assistantMessage.id, status: 'complete' })
         return { ok: true, messageId: assistantMessage.id, provider: 'LocalPalace' }
+      }
+
+      if (backend === 'airllm') {
+        const client = airllmClient()
+        const base = store.getSetting('systemPrompt') || 'You are Loam, a careful local coding assistant.'
+        const history = store.getMessages(sessionId)
+          .filter((message) => message.id !== assistantMessage.id && ['system', 'user', 'assistant'].includes(message.role))
+          .slice(-24)
+        const messages = [{ role: 'system', content: base }, ...history.map(({ role, content }) => ({ role, content }))]
+        const reasoningPasses = normalizeReviewPasses(store.getSetting('reasoningPasses') || 1)
+        let completedPasses = 0
+        sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, message: 'Starting AirLLM. The first prompt may download the model and prepare its disk layer cache…' })
+        while (true) {
+          const result = await client.streamChat(messages, {
+            model: session.model,
+            signal: controller.signal,
+            onDelta: (delta) => {
+              completeText += delta
+              sendToRenderer('chat:delta', { sessionId, messageId: assistantMessage.id, delta })
+            },
+            onStatus: (status) => sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, ...status }),
+          })
+          if (completedPasses >= reasoningPasses - 1 || isExplicitFinalAnswer(completeText)) {
+            const finalAnswer = cleanFinalAnswer(completeText)
+            if (finalAnswer !== completeText) sendToRenderer('chat:replace', { sessionId, messageId: assistantMessage.id, content: finalAnswer })
+            completeText = finalAnswer
+            store.finishMessage(assistantMessage.id, completeText, { status: 'complete', provider: 'AirLLM', model: session.model, reasoningPasses, usage: result.usage })
+            sendToRenderer('chat:assistant-finish', { sessionId, messageId: assistantMessage.id, status: 'complete' })
+            return { ok: true, messageId: assistantMessage.id, provider: 'AirLLM' }
+          }
+          messages.push({ role: 'assistant', content: completeText })
+          messages.push({ role: 'user', content: buildReviewPrompt(prompt, completeText, completedPasses + 2, reasoningPasses) })
+          completedPasses += 1
+          store.finishMessage(assistantMessage.id, completeText, { status: 'streaming', provider: 'AirLLM', reasoningPass: completedPasses + 1, reasoningPasses })
+          completeText = ''
+          sendToRenderer('chat:replace', { sessionId, messageId: assistantMessage.id, content: '' })
+          sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, message: `Review pass ${completedPasses + 1} of ${reasoningPasses} · asking AirLLM to check its draft…` })
+        }
       }
 
       const allowedTools = store.getSetting('allowedTools') || TOOL_DEFINITIONS.map((tool) => tool.function.name)
@@ -498,6 +571,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   for (const chat of activeChats.values()) chat.controller.abort(new Error('Application closed.'))
+  airllmClientInstance?.stop()
   if (store) store.close()
 })
 

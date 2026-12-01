@@ -7,6 +7,7 @@ const elements = {
   connection: $('#connection-status'), connectionText: $('#connection-text'), workspace: $('#workspace-label'), memory: $('#memory-label'),
   memoryFill: $('#memory-track-fill'), warning: $('#memory-warning'), dialog: $('#settings-dialog'), url: $('#ollama-url'),
   backend: $('#inference-backend'), localPalaceUrl: $('#localpalace-url'),
+  airllmModel: $('#airllm-model'), airllmPython: $('#airllm-python'), airllmSource: $('#airllm-source'),
   reviewPasses: $('#reasoning-passes'),
   settingsError: $('#settings-error'), agentName: $('#agent-name'), systemPrompt: $('#system-prompt'),
 }
@@ -46,7 +47,11 @@ function updateMemoryEstimate() {
   const available = state.status?.freeMemory || 0
   const required = state.modelSize ? Math.ceil(state.modelSize * 1.25) : 0
   const model = elements.model.value
-  if (model && available && required > available) {
+  const airllmOnTinyHost = state.status?.settings?.inferenceBackend === 'airllm' && state.status.totalMemory <= 4.5 * 1024 ** 3
+  if (airllmOnTinyHost) {
+    elements.warning.hidden = false
+    elements.warning.textContent = 'AirLLM is aimed at GPU VRAM limits and still needs host RAM. This laptop has 4 GB total system memory; switch to a small quantized Ollama model (around 1B parameters) for a practical local setup.'
+  } else if (model && available && required > available) {
     elements.warning.hidden = false
     elements.warning.textContent = `Memory heads up: this model is ${formatBytes(state.modelSize)} on disk; a rough 1.25× estimate is ${formatBytes(required)}, while ${formatBytes(available)} is currently free. Actual use varies by model and context length.`
   } else {
@@ -100,7 +105,7 @@ function messageNode(message) {
   const content = document.createElement('div')
   content.className = 'message-content'
   const toolNames = message.metadata?.tool_calls?.map((call) => call.function?.name).filter(Boolean)
-  content.textContent = message.content || message.metadata?.error || (toolNames?.length ? `Requested workspace tools: ${toolNames.join(', ')}. Review each request before allowing it.` : message.metadata?.status === 'streaming' ? (message.metadata?.provider === 'LocalPalace' ? 'Connecting to LocalPalace…' : 'Waiting for Ollama…') : '')
+  content.textContent = message.content || message.metadata?.error || (toolNames?.length ? `Requested workspace tools: ${toolNames.join(', ')}. Review each request before allowing it.` : message.metadata?.status === 'streaming' ? (message.metadata?.provider === 'LocalPalace' ? 'Connecting to LocalPalace…' : message.metadata?.provider === 'AirLLM' ? 'Waiting for AirLLM…' : 'Waiting for Ollama…') : '')
   if (!message.content && message.metadata?.status === 'streaming') content.classList.add('pending')
   body.append(meta, content)
   article.append(avatar, body)
@@ -141,13 +146,14 @@ async function refreshModels() {
     if (keep && state.models.some((model) => model.name === keep)) elements.model.value = keep
     else if (state.models.length) elements.model.value = (state.models.find((model) => model.recommended) || state.models[0]).name
     const provider = state.status?.settings?.inferenceBackend || 'localpalace'
-    const providerName = provider === 'localpalace' ? 'LocalPalace' : 'Ollama'
+    const providerName = provider === 'localpalace' ? 'LocalPalace' : provider === 'airllm' ? 'AirLLM' : 'Ollama'
     setConnection('connected', state.models.length ? `${providerName} · ${state.models.length} model${state.models.length === 1 ? '' : 's'}` : `${providerName} connected · no models`)
   } catch (error) {
     state.models = []
     const provider = state.status?.settings?.inferenceBackend || 'localpalace'
-    elements.model.replaceChildren(new Option(`${provider === 'localpalace' ? 'LocalPalace' : 'Ollama'} unavailable`, ''))
-    setConnection('error', `${provider === 'localpalace' ? 'LocalPalace' : 'Ollama'} unavailable`)
+    const providerName = provider === 'localpalace' ? 'LocalPalace' : provider === 'airllm' ? 'AirLLM' : 'Ollama'
+    elements.model.replaceChildren(new Option(`${providerName} unavailable`, ''))
+    setConnection('error', `${providerName} unavailable`)
     $('#settings-error').textContent = error.message
   }
   state.modelSize = state.models.find((model) => model.name === elements.model.value)?.size || 0
@@ -157,13 +163,14 @@ async function refreshModels() {
 
 async function connect() {
   const provider = state.status?.settings?.inferenceBackend || 'localpalace'
-  setConnection('checking', provider === 'localpalace' ? 'Connecting to LocalPalace…' : 'Connecting to Ollama…')
+  const providerName = provider === 'localpalace' ? 'LocalPalace' : provider === 'airllm' ? 'AirLLM' : 'Ollama'
+  setConnection('checking', `Connecting to ${providerName}…`)
   try {
     await window.loam.checkProvider()
     await refreshModels()
     return true
   } catch (error) {
-    setConnection('error', 'Ollama unavailable')
+    setConnection('error', `${providerName} unavailable`)
     elements.settingsError.textContent = error.message
     return false
   }
@@ -187,7 +194,7 @@ async function newSession() {
   const model = elements.model.value || state.models[0]?.name || ''
   if (!model) {
     elements.dialog.showModal()
-    elements.settingsError.textContent = 'Connect an Ollama model first.'
+    elements.settingsError.textContent = 'Connect a local model first.'
     return
   }
   const session = await window.loam.createSession({ model })
@@ -233,8 +240,12 @@ function openSettings() {
   elements.settingsError.textContent = ''
   if (state.status?.settings) {
     elements.backend.value = state.status.settings.inferenceBackend || 'localpalace'
+    $('#tool-permissions').disabled = elements.backend.value === 'airllm'
     elements.localPalaceUrl.value = state.status.settings.localPalaceBaseUrl || 'http://127.0.0.1:8000'
     elements.url.value = state.status.settings.ollamaBaseUrl
+    elements.airllmModel.value = state.status.settings.airllmModel || ''
+    elements.airllmPython.value = state.status.settings.airllmPython || 'python'
+    elements.airllmSource.value = state.status.settings.airllmSourcePath || ''
     elements.agentName.value = state.status.settings.agentName || 'Loam'
     elements.systemPrompt.value = state.status.settings.systemPrompt || ''
     elements.reviewPasses.value = String(state.status.settings.reasoningPasses || 1)
@@ -253,6 +264,9 @@ async function saveSettings() {
       inferenceBackend: elements.backend.value,
       localPalaceBaseUrl: elements.localPalaceUrl.value,
       ollamaBaseUrl: elements.url.value,
+      airllmModel: elements.airllmModel.value,
+      airllmPython: elements.airllmPython.value,
+      airllmSourcePath: elements.airllmSource.value,
       reasoningPasses: Number(elements.reviewPasses.value),
       agentName: elements.agentName.value,
       systemPrompt: elements.systemPrompt.value,
@@ -325,6 +339,13 @@ $('#close-gguf').addEventListener('click', () => $('#gguf-dialog').close())
 $('#close-gguf-bottom').addEventListener('click', () => $('#gguf-dialog').close())
 $('#gguf-dialog').addEventListener('click', (event) => { if (event.target === $('#gguf-dialog')) $('#gguf-dialog').close() })
 $('#settings-button').addEventListener('click', openSettings)
+elements.backend.addEventListener('change', () => {
+  $('#tool-permissions').disabled = elements.backend.value === 'airllm'
+  elements.settingsError.textContent = ''
+  if (elements.backend.value === 'airllm' && state.status?.totalMemory <= 4.5 * 1024 ** 3) {
+    elements.settingsError.textContent = 'This laptop has 4 GB total RAM. AirLLM may exhaust host memory; a small Q4 Ollama model is the recommended path.'
+  }
+})
 $('#workspace-chip').addEventListener('click', () => $('#choose-workspace').click())
 $('#choose-workspace').addEventListener('click', async () => {
   const workspace = await window.loam.chooseWorkspace()

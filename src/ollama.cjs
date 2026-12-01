@@ -24,6 +24,20 @@ function normalizeBaseUrl(input) {
   return url.toString().replace(/\/$/, '')
 }
 
+function recommendModelForMemory(models, { totalMemoryBytes = 0, freeMemoryBytes = 0 } = {}) {
+  const candidates = models.filter((model) => !/(embed|embedding|bge|minilm|gte-|e5-|jina-)/i.test(model.name))
+  const chatModels = candidates.length ? candidates : models
+  if (!chatModels.length) return null
+  const fitting = chatModels.filter((model) => model.size > 0 && model.size * 1.25 <= freeMemoryBytes)
+  const lowMemoryHost = totalMemoryBytes > 0 && totalMemoryBytes <= 4.5 * 1024 ** 3
+  const pool = fitting.length ? fitting : lowMemoryHost ? chatModels : []
+  if (!pool.length) return null
+  const selected = lowMemoryHost
+    ? pool.reduce((best, model) => model.size < best.size ? model : best)
+    : pool.reduce((best, model) => model.size > best.size ? model : best)
+  return selected.name
+}
+
 class OllamaClient {
   constructor(baseUrl, fetchImpl = fetch) {
     this.baseUrl = normalizeBaseUrl(baseUrl)
@@ -127,4 +141,4 @@ function mergeToolCalls(existing, incoming) {
   return merged
 }
 
-module.exports = { OllamaClient, normalizeBaseUrl, isLocalAddress, mergeToolCalls }
+module.exports = { OllamaClient, normalizeBaseUrl, isLocalAddress, mergeToolCalls, recommendModelForMemory }

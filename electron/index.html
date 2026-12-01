@@ -20,7 +20,7 @@
       <div class="section-label sessions-label"><span>RECENT</span><span id="session-count" class="count">0</span></div>
       <div id="session-list" class="session-list"></div>
       <div class="sidebar-bottom">
-        <div class="machine-card"><div class="machine-top"><span class="pulse"></span><span>THIS MACHINE</span></div><div class="machine-memory" id="memory-label">Reading memory…</div><div class="memory-track"><span id="memory-track-fill"></span></div><small>LocalPalace and Ollama run on this machine.</small></div>
+        <div class="machine-card"><div class="machine-top"><span class="pulse"></span><span>THIS MACHINE</span></div><div class="machine-memory" id="memory-label">Reading memory…</div><div class="memory-track"><span id="memory-track-fill"></span></div><small>LocalPalace, Ollama, and optional AirLLM use local machine resources.</small></div>
         <button class="settings-link" id="settings-button"><span>⚙</span> Connection settings <span class="settings-arrow">↗</span></button>
       </div>
     </aside>
@@ -53,16 +53,20 @@
   <dialog id="settings-dialog" class="settings-dialog">
     <form method="dialog" class="settings-card" id="settings-form">
       <div class="dialog-head"><div><span class="eyebrow">LOCAL CONNECTION</span><h2>Provider settings</h2></div><button class="icon-button close-dialog" value="cancel" aria-label="Close settings">×</button></div>
-      <p class="dialog-copy">LocalPalace mode stores streamed chats in its memory palace. Ollama direct mode keeps using Loam’s local SQLite history.</p>
-      <label class="field-label" for="inference-backend">Inference backend</label><select class="profile-input" id="inference-backend"><option value="localpalace">LocalPalace · shared chats and memory</option><option value="ollama">Ollama direct</option></select>
+      <p class="dialog-copy">LocalPalace saves chats in its memory palace. Ollama direct keeps chats in Loam. AirLLM streams model layers from disk for low GPU VRAM and supports plain chat only.</p>
+      <label class="field-label" for="inference-backend">Inference backend</label><select class="profile-input" id="inference-backend"><option value="localpalace">LocalPalace · shared chats and memory</option><option value="ollama">Ollama direct</option><option value="airllm">AirLLM · experimental disk-streamed chat</option></select>
       <label class="field-label" for="localpalace-url">LocalPalace API URL</label><div class="input-wrap"><span>⌁</span><input id="localpalace-url" type="url" autocomplete="off" spellcheck="false" value="http://127.0.0.1:8000" required></div>
       <div class="endpoint-note"><span class="endpoint-icon">i</span><span>LocalPalace API must run on this computer. Loam will start it from the sibling <code>localpalace</code> project when available.</span></div>
       <label class="field-label profile-label" for="ollama-url">Ollama direct URL</label><div class="input-wrap"><span>⌁</span><input id="ollama-url" type="url" autocomplete="off" spellcheck="false" value="http://127.0.0.1:11434" required></div>
       <div class="endpoint-note"><span class="endpoint-icon">i</span><span>Common address: <code>http://127.0.0.1:11434</code></span></div>
+      <label class="field-label profile-label" for="airllm-model">AirLLM model ID or local folder</label><input class="profile-input" id="airllm-model" type="text" maxlength="500" placeholder="Qwen/Qwen2.5-1.5B-Instruct or C:\\models\\my-model">
+      <label class="field-label" for="airllm-python">Python command</label><input class="profile-input" id="airllm-python" type="text" maxlength="500" value="python" placeholder="python or full path to python.exe">
+      <label class="field-label" for="airllm-source">AirLLM source checkout (optional)</label><input class="profile-input" id="airllm-source" type="text" maxlength="1000" placeholder="Folder containing air_llm">
+      <div class="endpoint-note"><span class="endpoint-icon">i</span><span>AirLLM loads its Python model only after the first prompt. It reduces GPU VRAM use; it does not shrink weights. For laptops with 4 GB total RAM, choose a small Q4 Ollama model instead. AirLLM has no Ollama tool calling, so workspace tools are unavailable in this provider.</span></div>
       <label class="field-label profile-label" for="agent-name">Agent profile</label><input class="profile-input" id="agent-name" type="text" maxlength="60" value="Loam">
       <label class="field-label" for="system-prompt">System prompt</label><textarea class="profile-prompt" id="system-prompt" maxlength="8000"></textarea>
       <label class="field-label" for="reasoning-passes">Review passes</label><select class="profile-input" id="reasoning-passes"><option value="1">1 · One model response</option><option value="2">2 · One review pass</option><option value="3">3 · Two review passes</option></select><div class="endpoint-note"><span class="endpoint-icon">i</span><span>Each extra pass makes another model call, so it adds latency and token use. This is answer review, not a looped model architecture.</span></div>
-      <fieldset class="permission-list"><legend>Workspace tool permissions</legend><label><input type="checkbox" value="list_files"> List workspace files</label><label><input type="checkbox" value="read_file"> Read text files</label><label><input type="checkbox" value="write_file"> Write or replace files</label><label><input type="checkbox" value="run_command"> Run shell commands</label><small>Every enabled action still needs your one-time approval.</small></fieldset>
+      <fieldset class="permission-list" id="tool-permissions"><legend>Workspace tool permissions</legend><label><input type="checkbox" value="list_files"> List workspace files</label><label><input type="checkbox" value="read_file"> Read text files</label><label><input type="checkbox" value="write_file"> Write or replace files</label><label><input type="checkbox" value="run_command"> Run shell commands</label><small>Every enabled action still needs your one-time approval.</small></fieldset>
       <div class="dialog-actions"><button class="secondary-button close-dialog" value="cancel">Cancel</button><button class="primary-button" id="save-settings" type="button">Save &amp; connect <span>→</span></button></div>
       <div class="dialog-error" id="settings-error" role="alert"></div>
     </form>
