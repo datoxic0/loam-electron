@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "electron/gguf.css",
+      "size_bytes": 1179,
+      "sha256": "787efc78c98c32f20c423658c9133a01f06c8eba900c6df63783864d992794a6"
+    },
+    {
+      "path": "electron/index.html",
+      "size_bytes": 9698,
+      "sha256": "71747ceb73a4e8ba0f7e90d01f5e7887e56ddd3ff15dbfd429dd61df1dfcfa44"
+    },
+    {
+      "path": "electron/integration.css",
+      "size_bytes": 832,
+      "sha256": "21def8e13c7d47c2a15ed5c64230b8cd4f5709b37d9b0206f6710b26c3092a73"
+    },
+    {
+      "path": "electron/main.cjs",
+      "size_bytes": 27102,
+      "sha256": "aaa9ae5e613ce93d631942ec78af2582b0b659c8dbd9ebba3150b805a19cb8f2"
+    },
+    {
+      "path": "electron/preload.cjs",
+      "size_bytes": 1568,
+      "sha256": "d78708160125804640c0a91039301cdfdc561b2e08e8939e21b27d3f77f1602c"
+    },
+    {
+      "path": "electron/profile.css",
+      "size_bytes": 805,
+      "sha256": "a2a0911b84fa997d7d6263a543d8a65c1cef852a362dab1e1d6988a9a9c53d10"
+    },
+    {
+      "path": "electron/renderer.css",
+      "size_bytes": 12096,
+      "sha256": "6c81415d82bb4e4f2118b09444d5b2b84ec0dd26e5c963fc82e8c321662de10e"
+    },
+    {
+      "path": "electron/renderer.js",
+      "size_bytes": 21308,
+      "sha256": "903834735e3234e847e6b799f33d3f3bc798f2466c11ca1a4d9d6500548b966f"
+    },
+    {
+      "path": "FEATURES.md",
+      "size_bytes": 2477,
+      "sha256": "247bf4bb37e2215b84f2440bea47d8f27c19632d4c40fd6516884c3eaeedaf1c"
+    },
+    {
+      "path": "package-lock.json",
+      "size_bytes": 5822,
+      "sha256": "0c88bf770cd226d92d8de826b734310707b0a629769dde7cdcb8ebf2c2db27fe"
+    },
+    {
+      "path": "package.json",
+      "size_bytes": 739,
+      "sha256": "4ddb5e2bfd0559de680ee3c99b40c78c4847470063af8a9e808f388637dfbbd5"
+    },
+    {
+      "path": "README.md",
+      "size_bytes": 1962,
+      "sha256": "559c65de2a79e6fc9a76fc6a328a17d1c902b954e83448f382cbaa2df3c7ab4f"
+    },
+    {
+      "path": "scripts/rea_engine.py",
+      "size_bytes": 5460,
+      "sha256": "b545751dda4fe234263896a58ea3ffecca33e23e9b371ca216c05a03f621b9c6"
+    },
+    {
+      "path": "scripts/self-check.cjs",
+      "size_bytes": 4498,
+      "sha256": "75f7b8e9373abc21487c20af7dcfe81e4f9f96f0cc619b716d0a3ae48ff2c03e"
+    },
+    {
+      "path": "SKILL.md",
+      "size_bytes": 3605,
+      "sha256": "1a25f50bb39579efe75ae24cfc26aab8e8932612f19e1b71319055fa7c97fd7e"
+    },
+    {
+      "path": "SPEC.md",
+      "size_bytes": 3482,
+      "sha256": "10a6878b9cc361042e3b59e4fa2ea88f1b46a43dc8f05a7109ca8fae52d1616c"
+    },
+    {
+      "path": "src/adaptive-codec.cjs",
+      "size_bytes": 7782,
+      "sha256": "dbd74fee6a44609f45b3908d6d57c3edda6bcb4b925eda044ef58c12fdf633af"
+    },
+    {
+      "path": "src/gguf.cjs",
+      "size_bytes": 7487,
+      "sha256": "37352d0d8188cb616533753093a2ae64316250d6a7af4e3680154b9c6650b673"
+    },
+    {
+      "path": "src/localpalace.cjs",
+      "size_bytes": 7889,
+      "sha256": "d90855cd35d43311e555351f709afe3ad8f32332b5de5367ab4a861143501409"
+    },
+    {
+      "path": "src/ollama.cjs",
+      "size_bytes": 5425,
+      "sha256": "9027acae28074d6412501862342f78ec12c0eae31b91b454f6e4cb96971573dc"
+    },
+    {
+      "path": "src/reasoning.cjs",
+      "size_bytes": 1180,
+      "sha256": "90af5c0378741840f569d9f58024f9aa14c618e78d54b6d9d0d189f6302a8a5f"
+    },
+    {
+      "path": "src/store.cjs",
+      "size_bytes": 6914,
+      "sha256": "4ac768aaaf9b4dbfbb4e19def6ab2fdb5c63e2568e119e3cd44379c0972d4392"
+    },
+    {
+      "path": "src/tools.cjs",
+      "size_bytes": 8274,
+      "sha256": "40095207c4bbab29f827ace0bfe33eb2cc0833e0d6d9f8f863a4399449263447"
+    },
+    {
+      "path": "tests/adaptive-codec.test.cjs",
+      "size_bytes": 2272,
+      "sha256": "8d2045cc6d71758beffa32749e654582ca7602b48474b02a9f1b8a6101a1c8e9"
+    },
+    {
+      "path": "tests/gguf.test.cjs",
+      "size_bytes": 2841,
+      "sha256": "c57baa52d51b0c3189c05bf36a5a04d85dc8b4ab83ad921018bb232bb9106985"
+    },
+    {
+      "path": "tests/localpalace.test.cjs",
+      "size_bytes": 2999,
+      "sha256": "c4baf0b68e41ffd48850d1fc6c33deed7f9ad2510984f896a632abaeef870322"
+    },
+    {
+      "path": "tests/ollama.test.cjs",
+      "size_bytes": 2744,
+      "sha256": "e8e24f821ab26854e325d586fe4d1306908501a0d3bf4d617c5fd54b88a65325"
+    },
+    {
+      "path": "tests/reasoning.test.cjs",
+      "size_bytes": 1223,
+      "sha256": "374f0e7113be7028e3aaa101b744a74bbc9b401bcebdc91a9c2aac6c36807fb1"
+    },
+    {
+      "path": "tests/security.test.cjs",
+      "size_bytes": 950,
+      "sha256": "96c2dcf87382c48d8f0078250b5185bf191ec5b19c44db90d6c78093614923af"
+    },
+    {
+      "path": "tests/store.test.cjs",
+      "size_bytes": 2440,
+      "sha256": "17f5a8127867fa5855cb871d1e996eb5c480808944c84747cfa417e23b7b05c9"
+    },
+    {
+      "path": "tests/tools.test.cjs",
+      "size_bytes": 2976,
+      "sha256": "a10dc994ac7c8ffb73e3d6e4e5d6eca23944347a8d2b7b89ba656009f50fd399"
+    }
+  ]
+}

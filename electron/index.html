@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Loam</title>
+  <link rel="stylesheet" href="./renderer.css">
+  <link rel="stylesheet" href="./profile.css">
+  <link rel="stylesheet" href="./gguf.css">
+  <link rel="stylesheet" href="./integration.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">L</span><div><strong>Loam</strong><small>LOCAL AGENT STUDIO</small></div></div>
+      <button class="new-chat" id="new-session"><span>＋</span> New conversation <kbd>Ctrl K</kbd></button>
+      <div class="section-label"><span>WORKSPACE</span><button class="icon-button" id="choose-workspace" title="Choose workspace" aria-label="Choose workspace">⌕</button></div>
+      <div class="workspace-path" id="workspace-label">No workspace selected</div>
+      <div class="section-label sessions-label"><span>RECENT</span><span id="session-count" class="count">0</span></div>
+      <div id="session-list" class="session-list"></div>
+      <div class="sidebar-bottom">
+        <div class="machine-card"><div class="machine-top"><span class="pulse"></span><span>THIS MACHINE</span></div><div class="machine-memory" id="memory-label">Reading memory…</div><div class="memory-track"><span id="memory-track-fill"></span></div><small>LocalPalace and Ollama run on this machine.</small></div>
+        <button class="settings-link" id="settings-button"><span>⚙</span> Connection settings <span class="settings-arrow">↗</span></button>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="topbar">
+        <div class="breadcrumbs"><span class="crumb-muted">Loam</span><span class="crumb-sep">/</span><span id="active-title">New conversation</span></div>
+        <div class="topbar-controls"><button class="gguf-button" id="compression-button">Compression lab</button><button class="gguf-button" id="gguf-button">Inspect GGUF</button><div class="connection" id="connection-status" data-state="checking"><span class="connection-dot"></span><span id="connection-text">Checking LocalPalace</span></div><label class="model-picker"><span>MODEL</span><select id="model-select" aria-label="Local model"><option value="">Select a model</option></select><span class="chevron">⌄</span></label></div>
+      </header>
+
+      <div class="memory-warning" id="memory-warning" hidden></div>
+      <section class="conversation" id="conversation" aria-live="polite">
+        <div class="welcome" id="welcome">
+          <div class="welcome-orbit"><span class="orbit-core"></span><span class="orbit-dot dot-a"></span><span class="orbit-dot dot-b"></span><span class="orbit-ring ring-one"></span><span class="orbit-ring ring-two"></span></div>
+          <div class="eyebrow">A QUIETER KIND OF INTELLIGENCE</div>
+          <h1>Think locally.<br><span>Build without limits.</span></h1>
+          <p>Chat through LocalPalace. Your conversations are streamed, saved, and filed in its local memory palace.</p>
+          <div class="suggestions"><button data-prompt="Help me understand this project and suggest a good first step."><span>⌘</span><b>Explore a project</b><small>Get oriented in your workspace</small><i>↗</i></button><button data-prompt="Help me break this task into a small, safe first change."><span>◈</span><b>Plan a change</b><small>Turn a big idea into clear steps</small><i>↗</i></button><button data-prompt="Explain a concept to me with a practical example."><span>∿</span><b>Learn something</b><small>Ask a question, stay curious</small><i>↗</i></button></div>
+        </div>
+        <div id="message-list" class="message-list"></div>
+      </section>
+
+      <footer class="composer-area">
+        <div class="composer-frame"><textarea id="chat-composer" rows="1" aria-label="Message your model" placeholder="Ask anything about your project…" disabled></textarea><div class="composer-actions"><div class="composer-hints"><button class="workspace-chip" id="workspace-chip" title="Choose a workspace">⌂ <span>Workspace</span></button><span class="hint-divider"></span><span>Local model</span></div><div class="send-group"><button id="stop-button" class="stop-button" hidden>Stop</button><button class="send-button" id="send-button" disabled aria-label="Send message"><span>↑</span></button></div></div></div>
+        <div class="composer-caption"><span>Loam can make mistakes. Review every workspace action before it runs.</span><span>ENTER TO SEND <kbd>↵</kbd></span></div>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="settings-dialog" class="settings-dialog">
+    <form method="dialog" class="settings-card" id="settings-form">
+      <div class="dialog-head"><div><span class="eyebrow">LOCAL CONNECTION</span><h2>Provider settings</h2></div><button class="icon-button close-dialog" value="cancel" aria-label="Close settings">×</button></div>
+      <p class="dialog-copy">LocalPalace mode stores streamed chats in its memory palace. Ollama direct mode keeps using Loam’s local SQLite history.</p>
+      <label class="field-label" for="inference-backend">Inference backend</label><select class="profile-input" id="inference-backend"><option value="localpalace">LocalPalace · shared chats and memory</option><option value="ollama">Ollama direct</option></select>
+      <label class="field-label" for="localpalace-url">LocalPalace API URL</label><div class="input-wrap"><span>⌁</span><input id="localpalace-url" type="url" autocomplete="off" spellcheck="false" value="http://127.0.0.1:8000" required></div>
+      <div class="endpoint-note"><span class="endpoint-icon">i</span><span>LocalPalace API must run on this computer. Loam will start it from the sibling <code>localpalace</code> project when available.</span></div>
+      <label class="field-label profile-label" for="ollama-url">Ollama direct URL</label><div class="input-wrap"><span>⌁</span><input id="ollama-url" type="url" autocomplete="off" spellcheck="false" value="http://127.0.0.1:11434" required></div>
+      <div class="endpoint-note"><span class="endpoint-icon">i</span><span>Common address: <code>http://127.0.0.1:11434</code></span></div>
+      <label class="field-label profile-label" for="agent-name">Agent profile</label><input class="profile-input" id="agent-name" type="text" maxlength="60" value="Loam">
+      <label class="field-label" for="system-prompt">System prompt</label><textarea class="profile-prompt" id="system-prompt" maxlength="8000"></textarea>
+      <label class="field-label" for="reasoning-passes">Review passes</label><select class="profile-input" id="reasoning-passes"><option value="1">1 · One model response</option><option value="2">2 · One review pass</option><option value="3">3 · Two review passes</option></select><div class="endpoint-note"><span class="endpoint-icon">i</span><span>Each extra pass makes another model call, so it adds latency and token use. This is answer review, not a looped model architecture.</span></div>
+      <fieldset class="permission-list"><legend>Workspace tool permissions</legend><label><input type="checkbox" value="list_files"> List workspace files</label><label><input type="checkbox" value="read_file"> Read text files</label><label><input type="checkbox" value="write_file"> Write or replace files</label><label><input type="checkbox" value="run_command"> Run shell commands</label><small>Every enabled action still needs your one-time approval.</small></fieldset>
+      <div class="dialog-actions"><button class="secondary-button close-dialog" value="cancel">Cancel</button><button class="primary-button" id="save-settings" type="button">Save &amp; connect <span>→</span></button></div>
+      <div class="dialog-error" id="settings-error" role="alert"></div>
+    </form>
+  </dialog>
+  <dialog id="compression-dialog" class="compression-dialog"><div class="compression-card"><div class="dialog-head"><div><span class="eyebrow">ONLINE PREDICTION · LOSSLESS</span><h2>Adaptive byte codec</h2></div><button class="icon-button" id="close-compression" aria-label="Close compression lab">×</button></div><p>This experimental codec learns byte frequencies from the previous byte and arithmetic-codes the file. It is a small CPU prototype, not a neural compressor, and it does not compress GGUF model weights.</p><div class="compression-actions"><button class="primary-button" id="compress-file">Compress a file</button><button class="secondary-button" id="decompress-file">Restore a .lac archive</button></div><div id="compression-result" role="status"></div><div class="compression-note">Source files are preserved. Archives are limited to 32 MiB and include an integrity checksum. The decoder is part of Loam, not embedded in each archive.</div></div></dialog>
+  <dialog id="gguf-dialog" class="gguf-dialog"><div class="gguf-card"><div class="dialog-head"><div><span class="eyebrow">MODEL FOOTPRINT</span><h2 id="gguf-title">GGUF inspection</h2></div><button class="icon-button" id="close-gguf" aria-label="Close GGUF inspection">×</button></div><div class="gguf-report" id="gguf-report"></div><p class="gguf-limitations">This estimates model weight memory only. Context length, KV cache, runtime and GPU offload change actual memory use.</p><div class="dialog-actions"><button class="secondary-button" id="close-gguf-bottom">Close</button></div></div></dialog>
+  <script src="./renderer.js"></script>
+</body>
+</html>

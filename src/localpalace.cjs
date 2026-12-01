@@ -1,0 +1,158 @@
+'use strict'
+
+const { isIP } = require('node:net')
+
+function normalizeLocalPalaceUrl(input) {
+  let url
+  try { url = new URL(String(input || '')) } catch { throw new Error('Enter a valid LocalPalace URL, such as http://127.0.0.1:8000.') }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const loopback = host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.startsWith('127.'))
+  if (!['http:', 'https:'].includes(url.protocol) || !loopback || url.username || url.password || url.search || url.hash) {
+    throw new Error('LocalPalace must use an HTTP(S) loopback URL without credentials, query, or fragment.')
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '')
+  return url.toString().replace(/\/$/, '')
+}
+
+class LocalPalaceClient {
+  constructor(baseUrl, token = '', { fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket } = {}) {
+    this.baseUrl = normalizeLocalPalaceUrl(baseUrl)
+    this.token = String(token || '').trim()
+    this.fetch = fetchImpl
+    this.WebSocketImpl = WebSocketImpl
+  }
+
+  async request(path, { method = 'GET', body, signal, timeoutMs = 15000 } = {}) {
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    const headers = { accept: 'application/json' }
+    if (body !== undefined) headers['content-type'] = 'application/json'
+    if (this.token) headers.authorization = `Bearer ${this.token}`
+    let response
+    try {
+      response = await this.fetch(`${this.baseUrl}${path}`, {
+        method, headers, signal: requestSignal,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason || new Error('Request cancelled.')
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new Error(`LocalPalace did not answer ${path} within ${Math.ceil(timeoutMs / 1000)} seconds.`)
+      throw new Error(`Cannot reach LocalPalace at ${this.baseUrl}: ${error.message}`)
+    }
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '')
+      if (response.status === 401) throw new Error('LocalPalace rejected its API token. Check the project .localpalace_token file and restart its web service.')
+      throw new Error(`LocalPalace returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 400)}` : ''}`)
+    }
+    return response.json()
+  }
+
+  async health(options) {
+    const result = await this.request('/health', options)
+    if (result.status !== 'ok' || result.service !== 'localpalace') throw new Error('The service on this port is not LocalPalace.')
+    return result
+  }
+
+  async checkConnection() {
+    await this.health({ timeoutMs: 3000 })
+    const tags = await this.request('/api/ollama/tags', { timeoutMs: 10000 })
+    if (!tags.online) throw new Error(tags.error || 'LocalPalace is online, but its Ollama provider is unavailable.')
+    return { connected: true, count: Array.isArray(tags.models) ? tags.models.length : 0 }
+  }
+
+  async listModels() {
+    const [tags, hardware] = await Promise.all([
+      this.request('/api/ollama/tags', { timeoutMs: 15000 }),
+      this.request('/api/hardware', { timeoutMs: 30000 }),
+    ])
+    if (!tags.online) throw new Error(tags.error || 'LocalPalace cannot reach Ollama.')
+    const recommended = hardware?.verdict?.recommended_model || null
+    return (Array.isArray(tags.models) ? tags.models : []).map((model) => ({
+      name: String(model.name || ''),
+      size: Number(model.size_gb || 0) * 1024 ** 3,
+      recommended: model.name === recommended,
+    })).filter((model) => model.name)
+  }
+
+  async createConversation(title, signal) {
+    return this.request('/api/conversations', {
+      method: 'POST', signal, timeoutMs: 10000,
+      body: { title: String(title || 'Loam conversation').slice(0, 72) },
+    })
+  }
+
+  streamChat(conversationId, { content, model, signal, onDelta = () => {}, onStatus = () => {} }) {
+    if (!this.WebSocketImpl) return Promise.reject(new Error('This Electron runtime does not provide WebSocket support.'))
+    if (!Number.isInteger(Number(conversationId))) return Promise.reject(new Error('LocalPalace conversation ID is invalid.'))
+    const wsUrl = new URL(`/api/stream/${Number(conversationId)}`, this.baseUrl)
+    wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+    // LocalPalace WebSockets authenticate with a token query parameter. This URL
+    // is loopback-only and is never sent to the renderer or external hosts.
+    if (this.token) wsUrl.searchParams.set('token', this.token)
+    const socket = new this.WebSocketImpl(wsUrl.href)
+    const controller = signal
+    const startedAt = Date.now()
+    let receivedToken = false
+    let settled = false
+    let sent = false
+    let timeout
+    let statusTimer
+
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timeout)
+        clearInterval(statusTimer)
+        controller?.removeEventListener('abort', abort)
+        socket.removeEventListener('open', open)
+        socket.removeEventListener('message', message)
+        socket.removeEventListener('error', error)
+        socket.removeEventListener('close', close)
+      }
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn(value)
+        try { socket.close() } catch { /* socket may not have opened */ }
+      }
+      const abort = () => finish(reject, controller.reason || new Error('Request cancelled.'))
+      const open = () => {
+        if (sent) return
+        sent = true
+        socket.send(JSON.stringify({ type: 'chat', content, model, wing: 'default', mode: 'chat' }))
+      }
+      const error = () => finish(reject, new Error('LocalPalace WebSocket connection failed. Check that its web service is running.'))
+      const close = (event) => {
+        if (!settled) finish(reject, new Error(`LocalPalace stream closed before completion${event?.code ? ` (code ${event.code})` : ''}.`))
+      }
+      const message = (event) => {
+        let packet
+        try { packet = JSON.parse(String(event.data)) } catch { finish(reject, new Error('LocalPalace sent malformed streaming data.')); return }
+        if (packet.type === 'token') {
+          const text = String(packet.content || '')
+          if (text) { receivedToken = true; onDelta(text) }
+        } else if (packet.type === 'user_message') {
+          onStatus({ phase: 'inference', elapsedSeconds: 0, message: 'LocalPalace saved the conversation and is waiting for Ollama.' })
+        } else if (packet.type === 'error') {
+          finish(reject, new Error(String(packet.error || 'LocalPalace inference failed.')))
+        } else if (packet.type === 'done') {
+          finish(resolve, { messageId: packet.id, content: String(packet.content || ''), model: packet.model || model, filed: Boolean(packet.filed), receivedToken })
+        }
+      }
+
+      timeout = setTimeout(() => finish(reject, new Error('LocalPalace produced no complete response within 6 minutes. Check its Ollama model load and available memory, then retry with a smaller model.')), 6 * 60_000)
+      statusTimer = setInterval(() => {
+        const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000)
+        onStatus({ phase: receivedToken ? 'streaming' : 'loading', elapsedSeconds, message: receivedToken ? `Receiving LocalPalace response · ${elapsedSeconds}s` : `Waiting for LocalPalace model output · ${elapsedSeconds}s` })
+      }, 5000)
+      controller?.addEventListener('abort', abort, { once: true })
+      socket.addEventListener('open', open)
+      socket.addEventListener('message', message)
+      socket.addEventListener('error', error)
+      socket.addEventListener('close', close)
+      if (controller?.aborted) abort()
+    })
+  }
+}
+
+module.exports = { LocalPalaceClient, normalizeLocalPalaceUrl }
