@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { OllamaClient, normalizeBaseUrl, mergeToolCalls } = require('../src/ollama.cjs')
+const { OllamaClient, normalizeBaseUrl, mergeToolCalls, recommendModelForMemory } = require('../src/ollama.cjs')
 
 test('TEST-003 accepts local endpoints and refuses public hosts', () => {
   assert.equal(normalizeBaseUrl('http://127.0.0.1:11434/'), 'http://127.0.0.1:11434')
@@ -17,6 +17,17 @@ test('TEST-003 discovers Ollama models and metadata', async () => {
     return Response.json({ models: [{ name: 'qwen:1.5b', size: 1_200_000_000, details: { parameter_size: '1.5B', quantization_level: 'Q4_K_M', family: 'qwen2' } }] })
   })
   assert.deepEqual(await client.listModels(), [{ name: 'qwen:1.5b', size: 1_200_000_000, modifiedAt: null, parameterSize: '1.5B', quantization: 'Q4_K_M', family: 'qwen2' }])
+})
+
+test('TEST-032 4 GB memory profile recommends the smallest chat model that fits and skips embedding models', () => {
+  const models = [
+    { name: 'nomic-embed-text', size: 300_000_000 },
+    { name: 'qwen:7b', size: 4_500_000_000 },
+    { name: 'gemma:1b-q4', size: 900_000_000 },
+    { name: 'qwen:1.5b-q4', size: 1_300_000_000 },
+  ]
+  assert.equal(recommendModelForMemory(models, { totalMemoryBytes: 4 * 1024 ** 3, freeMemoryBytes: 1_500_000_000 }), 'gemma:1b-q4')
+  assert.equal(recommendModelForMemory(models, { totalMemoryBytes: 16 * 1024 ** 3, freeMemoryBytes: 8 * 1024 ** 3 }), 'qwen:7b')
 })
 
 test('TEST-008 incrementally reads NDJSON and accumulates token usage', async () => {
