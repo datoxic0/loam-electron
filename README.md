@@ -2,6 +2,10 @@
 
 Loam is a local-first desktop agent workspace for models served by Ollama. It is a fresh Electron implementation with a dedicated main/preload/renderer boundary and SQLite persistence.
 
+## Related project
+
+[LocalPalace](https://github.com/datoxic0/localpalace) is Loam's companion local service. Loam connects to its loopback API by default for streamed chats saved in LocalPalace; see the LocalPalace repository for its own setup and service documentation.
+
 ## Requirements
 
 - Windows 10 or 11 (the current build target)
