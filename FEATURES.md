@@ -11,7 +11,9 @@ Loam is a clean-room Electron desktop harness for local Ollama models. It has or
 | Constrained laptop profile | FEAT-025 smallest fitting Ollama chat model recommended on 4 GB-class system-RAM laptops | Implemented; uses a rough size × 1.25 estimate and current free RAM |
 | Extensibility | FEAT-010 MCP client | Planned |
 | Model footprint | FEAT-014 GGUF metadata and memory estimate | Implemented in current milestone; header-only estimate is clearly qualified |
-| Hybrid inference | FEAT-015 cloud adapters, FEAT-016 privacy-aware routing, FEAT-017 cost tracking, FEAT-018 quota controls, FEAT-019 privacy classification | Planned; local-only behavior remains the default |
+| Cloud inference | FEAT-026 OpenRouter, NVIDIA NIM, TokenRouter, Google Gemini, and Groq adapters with SSE tool calling; dynamic model discovery and a manual model ID fallback | Implemented as explicit opt-in; usage limits and free tiers remain provider-controlled |
+| Cloud key and privacy handling | FEAT-027 OS-encrypted keys per provider; FEAT-028 outbound warning, credential-pattern block, fixed HTTPS endpoints, no silent provider failover | Implemented; pattern checks cannot identify every sensitive fact |
+| Hybrid inference | FEAT-016 automatic privacy-based routing, FEAT-017 cost tracking, FEAT-018 quota enforcement | Planned; cloud telemetry records token usage, but Loam does not locally calculate costs or enforce provider quotas |
 | Reasoning depth | FEAT-020 bounded repeat-pass reasoning | Planned |
 | Agent profiles | FEAT-006 editable model, instructions, and permission profiles | Implemented in current milestone |
 | LocalPalace integration | FEAT-021 streamed LocalPalace chat and memory-persistent conversation mapping | Implemented in current milestone |

@@ -6,13 +6,15 @@ const fs = require('node:fs')
 const { spawn } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
-const { app, BrowserWindow, dialog, ipcMain } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require('electron')
 const { Store } = require('../src/store.cjs')
 const { OllamaClient, normalizeBaseUrl, recommendModelForMemory } = require('../src/ollama.cjs')
 const { AirLLMClient } = require('../src/airllm.cjs')
 const { TOOL_DEFINITIONS, executeToolCall } = require('../src/tools.cjs')
 const { inspectGguf } = require('../src/gguf.cjs')
 const { LocalPalaceClient, normalizeLocalPalaceUrl } = require('../src/localpalace.cjs')
+const { CloudClient, PROVIDERS } = require('../src/cloud.cjs')
+const { ProviderSecretStore } = require('../src/cloud-secrets.cjs')
 const { normalizeReviewPasses, buildReviewPrompt, isExplicitFinalAnswer, cleanFinalAnswer } = require('../src/reasoning.cjs')
 const { compressFile, decompressFile } = require('../src/adaptive-codec.cjs')
 
@@ -52,7 +54,7 @@ function airllmClient() {
 }
 
 function backendName(backend) {
-  return backend === 'localpalace' ? 'LocalPalace' : backend === 'airllm' ? 'AirLLM' : 'Ollama'
+  return backend === 'localpalace' ? 'LocalPalace' : backend === 'airllm' ? 'AirLLM' : backend === 'cloud' ? (PROVIDERS[store.getSetting('cloudProvider')]?.label || 'Cloud API') : 'Ollama'
 }
 
 function inferenceBackend() {
@@ -70,6 +72,18 @@ function localPalaceToken() {
 
 function localPalaceClient() {
   return new LocalPalaceClient(store.getSetting('localPalaceBaseUrl') || 'http://127.0.0.1:8000', localPalaceToken())
+}
+
+function providerKeysPath() { return path.join(app.getPath('userData'), 'provider-secrets.json') }
+function providerSecretStore() { return new ProviderSecretStore(providerKeysPath(), safeStorage) }
+function readProviderKeys() { return providerSecretStore().read() }
+function saveProviderKey(provider, key) {
+  if (!PROVIDERS[provider]) throw new Error('Choose a supported cloud provider.')
+  providerSecretStore().save(provider, key)
+}
+function cloudClient() {
+  const provider = store.getSetting('cloudProvider') || 'openrouter'
+  return new CloudClient(provider, readProviderKeys()[provider] || '')
 }
 
 async function flushAnalyticsOutbox() {
@@ -142,6 +156,9 @@ function registerIpc() {
     workspace: store.getSetting('workspace') || null,
     settings: {
       inferenceBackend: inferenceBackend(),
+      cloudProvider: store.getSetting('cloudProvider') || 'openrouter',
+      cloudModelId: (store.getSetting('cloudModelIds') || {})[store.getSetting('cloudProvider') || 'openrouter'] || '',
+      cloudApiKeyConfigured: Boolean(readProviderKeys()[store.getSetting('cloudProvider') || 'openrouter']),
       localPalaceBaseUrl: store.getSetting('localPalaceBaseUrl') || 'http://127.0.0.1:8000',
       ollamaBaseUrl: store.getSetting('ollamaBaseUrl') || 'http://127.0.0.1:11434',
       airllmModel: store.getSetting('airllmModel') || '',
@@ -156,12 +173,16 @@ function registerIpc() {
 
   handle('settings:save', async (settings) => {
     if (!settings || typeof settings !== 'object') throw new Error('Settings are required.')
-    const backend = ['localpalace', 'ollama', 'airllm'].includes(settings.inferenceBackend) ? settings.inferenceBackend : 'localpalace'
+    const backend = ['localpalace', 'ollama', 'airllm', 'cloud'].includes(settings.inferenceBackend) ? settings.inferenceBackend : 'localpalace'
     const localPalaceBaseUrl = normalizeLocalPalaceUrl(settings.localPalaceBaseUrl || 'http://127.0.0.1:8000')
     const baseUrl = normalizeBaseUrl(settings.ollamaBaseUrl)
     const airllmModel = String(settings.airllmModel || '').trim().slice(0, 500)
     const airllmPython = String(settings.airllmPython || 'python').trim().slice(0, 500) || 'python'
     const airllmSourcePath = String(settings.airllmSourcePath || '').trim().slice(0, 1000)
+    const cloudProvider = String(settings.cloudProvider || 'openrouter')
+    const cloudModelId = String(settings.cloudModelId || '').trim().slice(0, 300)
+    if (!PROVIDERS[cloudProvider]) throw new Error('Choose a supported cloud provider.')
+    if (backend === 'cloud' && !String(settings.cloudApiKey || '').trim() && !readProviderKeys()[cloudProvider]) throw new Error(`Add an API key for ${PROVIDERS[cloudProvider].label}.`)
     if (backend === 'airllm' && !airllmModel) throw new Error('Enter a Hugging Face model ID or local AirLLM model directory.')
     const reasoningPasses = normalizeReviewPasses(settings.reasoningPasses ?? 1)
     const agentName = String(settings.agentName || 'Loam').trim().slice(0, 60) || 'Loam'
@@ -171,9 +192,15 @@ function registerIpc() {
     if (!Array.isArray(settings.allowedTools) || settings.allowedTools.some((tool) => !knownTools.has(tool))) throw new Error('The tool permission list is invalid.')
     airllmClientInstance?.stop()
     airllmClientInstance = null
+    saveProviderKey(cloudProvider, settings.cloudApiKey)
     store.setSetting('ollamaBaseUrl', baseUrl)
     store.setSetting('localPalaceBaseUrl', localPalaceBaseUrl)
     store.setSetting('inferenceBackend', backend)
+    store.setSetting('cloudProvider', cloudProvider)
+    const cloudModelIds = store.getSetting('cloudModelIds') || {}
+    if (cloudModelId) cloudModelIds[cloudProvider] = cloudModelId
+    else delete cloudModelIds[cloudProvider]
+    store.setSetting('cloudModelIds', cloudModelIds)
     store.setSetting('airllmModel', airllmModel)
     store.setSetting('airllmPython', airllmPython)
     store.setSetting('airllmSourcePath', airllmSourcePath)
@@ -181,17 +208,27 @@ function registerIpc() {
     store.setSetting('agentName', agentName)
     store.setSetting('systemPrompt', systemPrompt)
     store.setSetting('allowedTools', [...new Set(settings.allowedTools)])
-    return { inferenceBackend: backend, localPalaceBaseUrl, ollamaBaseUrl: baseUrl, airllmModel, airllmPython, airllmSourcePath, reasoningPasses, agentName, systemPrompt, allowedTools: [...new Set(settings.allowedTools)] }
+    return { inferenceBackend: backend, cloudProvider, cloudModelId, cloudApiKeyConfigured: Boolean(readProviderKeys()[cloudProvider]), localPalaceBaseUrl, ollamaBaseUrl: baseUrl, airllmModel, airllmPython, airllmSourcePath, reasoningPasses, agentName, systemPrompt, allowedTools: [...new Set(settings.allowedTools)] }
   })
 
   handle('provider:models', async () => {
     if (inferenceBackend() === 'localpalace') return (await ensureLocalPalace()).listModels()
     if (inferenceBackend() === 'airllm') return airllmClient().listModels()
+    if (inferenceBackend() === 'cloud') {
+      const models = await cloudClient().listModels()
+      const selected = (store.getSetting('cloudModelIds') || {})[store.getSetting('cloudProvider')]
+      if (selected) {
+        const match = models.find((model) => model.name === selected)
+        if (match) match.recommended = true
+        else models.unshift({ name: selected, size: 0, provider: store.getSetting('cloudProvider'), recommended: true })
+      }
+      return models
+    }
     const models = await clientForSettings().listModels()
     const recommended = recommendModelForMemory(models, { totalMemoryBytes: os.totalmem(), freeMemoryBytes: os.freemem() })
     return models.map((model) => ({ ...model, recommended: model.name === recommended }))
   })
-  handle('provider:check', async () => inferenceBackend() === 'localpalace' ? (await ensureLocalPalace()).checkConnection() : inferenceBackend() === 'airllm' ? airllmClient().checkConnection() : clientForSettings().checkConnection())
+  handle('provider:check', async () => inferenceBackend() === 'localpalace' ? (await ensureLocalPalace()).checkConnection() : inferenceBackend() === 'airllm' ? airllmClient().checkConnection() : inferenceBackend() === 'cloud' ? cloudClient().checkConnection() : clientForSettings().checkConnection())
   handle('gguf:inspect', async () => {
     const choice = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
@@ -280,9 +317,14 @@ function registerIpc() {
     const assistantMessage = store.addMessage(sessionId, 'assistant', '', { status: 'streaming', provider: backendName(backend) })
     sendToRenderer('chat:assistant-start', { sessionId, message: assistantMessage })
     let completeText = ''
-    const metrics = { run_id: randomUUID(), source: 'loam', backend: backend === 'localpalace' ? 'localpalace' : backend, model: session.model, quantization: null, task_type: 'agent_chat', route_db: 'sqlite', started_at: new Date().toISOString(), tool_call_count: 0, tool_calls_valid: null, exit_status: 'ok', error_class: null }
+    const metrics = { run_id: randomUUID(), source: 'loam', backend: backend === 'cloud' ? store.getSetting('cloudProvider') : backend === 'localpalace' ? 'localpalace' : backend, model: session.model, quantization: null, task_type: 'agent_chat', route_db: 'sqlite', started_at: new Date().toISOString(), tool_call_count: 0, tool_calls_valid: null, exit_status: 'ok', error_class: null }
     const startedMs = Date.now()
     const onMetricDelta = () => { if (metrics.ttft_ms == null) metrics.ttft_ms = Date.now() - startedMs }
+    const recordUsage = (usage) => {
+      if (!usage) return
+      metrics.prompt_tokens = (metrics.prompt_tokens || 0) + Number(usage.promptTokens || usage.prompt_tokens || 0)
+      metrics.completion_tokens = (metrics.completion_tokens || 0) + Number(usage.completionTokens || usage.completion_tokens || 0)
+    }
 
     try {
       if (backend === 'localpalace') {
@@ -318,6 +360,7 @@ function registerIpc() {
             },
             onStatus: (status) => sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, ...status }),
           })
+          recordUsage(result?.usage)
           if (isExplicitFinalAnswer(completeText)) break
         }
         const finalAnswer = cleanFinalAnswer(completeText)
@@ -352,6 +395,7 @@ function registerIpc() {
             },
             onStatus: (status) => sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, ...status }),
           })
+          recordUsage(result?.usage)
           if (completedPasses >= reasoningPasses - 1 || isExplicitFinalAnswer(completeText)) {
             const finalAnswer = cleanFinalAnswer(completeText)
             if (finalAnswer !== completeText) sendToRenderer('chat:replace', { sessionId, messageId: assistantMessage.id, content: finalAnswer })
@@ -378,7 +422,7 @@ function registerIpc() {
         const parsed = metadata && metadata.tool_calls ? { tool_calls: metadata.tool_calls } : {}
         return { role, content, ...parsed }
       })]
-      const client = clientForSettings()
+      const client = backend === 'cloud' ? cloudClient() : clientForSettings()
       let rounds = 0
       const reasoningPasses = normalizeReviewPasses(store.getSetting('reasoningPasses') || 1)
       let completedPasses = 0
@@ -394,32 +438,34 @@ function registerIpc() {
             sendToRenderer('chat:delta', { sessionId, messageId: assistantMessage.id, delta })
           },
         })
+        recordUsage(result?.usage)
 
         if (!result.toolCalls.length) {
           if (completedPasses < reasoningPasses - 1 && !isExplicitFinalAnswer(completeText)) {
             messages.push({ role: 'assistant', content: completeText })
             messages.push({ role: 'user', content: buildReviewPrompt(prompt, completeText, completedPasses + 2, reasoningPasses) })
             completedPasses += 1
-            store.finishMessage(assistantMessage.id, completeText, { status: 'streaming', provider: 'Ollama', reasoningPass: completedPasses + 1, reasoningPasses })
+          store.finishMessage(assistantMessage.id, completeText, { status: 'streaming', provider: backendName(backend), reasoningPass: completedPasses + 1, reasoningPasses })
             completeText = ''
             sendToRenderer('chat:replace', { sessionId, messageId: assistantMessage.id, content: '' })
-            sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, message: `Review pass ${completedPasses + 1} of ${reasoningPasses} · asking Ollama to check its draft…` })
+            sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, message: `Review pass ${completedPasses + 1} of ${reasoningPasses} · asking ${backendName(backend)} to check its draft…` })
             continue
           }
           const finalAnswer = cleanFinalAnswer(completeText)
           if (finalAnswer !== completeText) sendToRenderer('chat:replace', { sessionId, messageId: assistantMessage.id, content: finalAnswer })
           completeText = finalAnswer
-          store.finishMessage(assistantMessage.id, completeText, { status: 'complete', provider: 'Ollama', reasoningPasses, usage: result.usage })
+          store.finishMessage(assistantMessage.id, completeText, { status: 'complete', provider: backendName(backend), reasoningPasses, usage: result.usage })
           sendToRenderer('chat:assistant-finish', { sessionId, messageId: assistantMessage.id, status: 'complete' })
           return { ok: true, messageId: assistantMessage.id }
         }
         if (rounds >= MAX_TOOL_ROUNDS) throw new Error('The model kept requesting tools after the allowed three rounds. Its last response was not executed.')
         metrics.tool_call_count += result.toolCalls.length
 
-        store.finishMessage(assistantMessage.id, completeText, { status: 'tool-calls', tool_calls: result.toolCalls })
+        store.finishMessage(assistantMessage.id, completeText, { status: 'tool-calls', provider: backendName(backend), tool_calls: result.toolCalls })
         messages.push({ role: 'assistant', content: completeText, tool_calls: result.toolCalls })
         rounds += 1
         for (const call of result.toolCalls) {
+          const toolStartedMs = Date.now()
           const toolResult = await executeToolCall(call, {
             root: store.getSetting('workspace'),
             allowedTools,
@@ -439,10 +485,11 @@ function registerIpc() {
             },
             onProgress: (value) => sendToRenderer('chat:tool', { sessionId, ...value }),
           })
+          metrics.tool_exec_ms = (metrics.tool_exec_ms || 0) + (Date.now() - toolStartedMs)
           store.addMessage(sessionId, 'tool', toolResult.output, { name: call.function.name, tool_call_id: call.id, ok: toolResult.ok })
           messages.push({ role: 'tool', tool_call_id: call.id, content: toolResult.output })
         }
-      const next = store.addMessage(sessionId, 'assistant', '', { status: 'streaming', provider: 'Ollama' })
+      const next = store.addMessage(sessionId, 'assistant', '', { status: 'streaming', provider: backendName(backend) })
         // A completed tool-call message and the next streamed answer remain separately auditable.
         Object.assign(assistantMessage, next)
         completeText = ''

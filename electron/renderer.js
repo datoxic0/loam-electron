@@ -7,12 +7,32 @@ const elements = {
   connection: $('#connection-status'), connectionText: $('#connection-text'), workspace: $('#workspace-label'), memory: $('#memory-label'),
   memoryFill: $('#memory-track-fill'), warning: $('#memory-warning'), dialog: $('#settings-dialog'), url: $('#ollama-url'),
   backend: $('#inference-backend'), localPalaceUrl: $('#localpalace-url'),
+  cloudSettings: $('#cloud-settings'), cloudProvider: $('#cloud-provider'), cloudApiKey: $('#cloud-api-key'), cloudModelId: $('#cloud-model-id'), cloudKeyStatus: $('#cloud-key-status'), cloudProviderNote: $('#cloud-provider-note'),
   airllmModel: $('#airllm-model'), airllmPython: $('#airllm-python'), airllmSource: $('#airllm-source'),
   reviewPasses: $('#reasoning-passes'),
   settingsError: $('#settings-error'), agentName: $('#agent-name'), systemPrompt: $('#system-prompt'),
 }
 
 const state = { sessions: [], session: null, messages: [], models: [], status: null, busy: false, assistantNode: null, modelSize: 0 }
+
+const CLOUD_PROVIDER_NOTES = {
+  openrouter: 'OpenRouter offers an automatically routed free model and a changing free catalog. Free model quotas are limited.',
+  nvidia: 'NVIDIA hosts selected NIM API models for development. Availability, free quotas, and limits vary by model.',
+  tokenrouter: 'TokenRouter has a free gateway tier, but inference usually uses your own upstream provider keys and may incur upstream charges.',
+  gemini: 'Google AI Studio offers a free tier for selected Gemini models with account and model quotas; Google states free-tier content may be used to improve its products.',
+  groq: 'Groq offers free developer API access with per-model and account rate limits.',
+}
+function providerLabel(provider) {
+  return provider === 'localpalace' ? 'LocalPalace' : provider === 'airllm' ? 'AirLLM' : provider === 'cloud' ? (elements.cloudProvider.selectedOptions[0]?.textContent.split(' · ')[0] || 'Cloud API') : provider === 'ollama' ? 'Ollama' : 'Model provider'
+}
+function updateProviderSettings() {
+  const cloud = elements.backend.value === 'cloud'
+  elements.cloudSettings.hidden = !cloud
+  $('#tool-permissions').disabled = elements.backend.value === 'airllm'
+  elements.cloudProviderNote.textContent = `${CLOUD_PROVIDER_NOTES[elements.cloudProvider.value]} Cloud sends this conversation history and enabled tool requests to the selected provider. Only choose cloud for content you are willing to send off this device. Loam never silently switches providers.`
+  const configured = state.status?.settings?.cloudProvider === elements.cloudProvider.value && state.status?.settings?.cloudApiKeyConfigured
+  elements.cloudKeyStatus.textContent = configured ? 'An encrypted key is saved for this provider. Leave blank to keep it.' : 'Keys are encrypted with the operating system credential store and never shown again.'
+}
 
 function setConnection(status, message) {
   elements.connection.dataset.state = status
@@ -105,7 +125,7 @@ function messageNode(message) {
   const content = document.createElement('div')
   content.className = 'message-content'
   const toolNames = message.metadata?.tool_calls?.map((call) => call.function?.name).filter(Boolean)
-  content.textContent = message.content || message.metadata?.error || (toolNames?.length ? `Requested workspace tools: ${toolNames.join(', ')}. Review each request before allowing it.` : message.metadata?.status === 'streaming' ? (message.metadata?.provider === 'LocalPalace' ? 'Connecting to LocalPalace…' : message.metadata?.provider === 'AirLLM' ? 'Waiting for AirLLM…' : 'Waiting for Ollama…') : '')
+  content.textContent = message.content || message.metadata?.error || (toolNames?.length ? `Requested workspace tools: ${toolNames.join(', ')}. Review each request before allowing it.` : message.metadata?.status === 'streaming' ? (message.metadata?.provider === 'LocalPalace' ? 'Connecting to LocalPalace…' : `Waiting for ${message.metadata?.provider || 'model provider'}…`) : '')
   if (!message.content && message.metadata?.status === 'streaming') content.classList.add('pending')
   body.append(meta, content)
   article.append(avatar, body)
@@ -146,12 +166,12 @@ async function refreshModels() {
     if (keep && state.models.some((model) => model.name === keep)) elements.model.value = keep
     else if (state.models.length) elements.model.value = (state.models.find((model) => model.recommended) || state.models[0]).name
     const provider = state.status?.settings?.inferenceBackend || 'localpalace'
-    const providerName = provider === 'localpalace' ? 'LocalPalace' : provider === 'airllm' ? 'AirLLM' : 'Ollama'
+    const providerName = providerLabel(provider)
     setConnection('connected', state.models.length ? `${providerName} · ${state.models.length} model${state.models.length === 1 ? '' : 's'}` : `${providerName} connected · no models`)
   } catch (error) {
     state.models = []
     const provider = state.status?.settings?.inferenceBackend || 'localpalace'
-    const providerName = provider === 'localpalace' ? 'LocalPalace' : provider === 'airllm' ? 'AirLLM' : 'Ollama'
+    const providerName = providerLabel(provider)
     elements.model.replaceChildren(new Option(`${providerName} unavailable`, ''))
     setConnection('error', `${providerName} unavailable`)
     $('#settings-error').textContent = error.message
@@ -163,7 +183,7 @@ async function refreshModels() {
 
 async function connect() {
   const provider = state.status?.settings?.inferenceBackend || 'localpalace'
-  const providerName = provider === 'localpalace' ? 'LocalPalace' : provider === 'airllm' ? 'AirLLM' : 'Ollama'
+  const providerName = providerLabel(provider)
   setConnection('checking', `Connecting to ${providerName}…`)
   try {
     await window.loam.checkProvider()
@@ -194,7 +214,7 @@ async function newSession() {
   const model = elements.model.value || state.models[0]?.name || ''
   if (!model) {
     elements.dialog.showModal()
-    elements.settingsError.textContent = 'Connect a local model first.'
+    elements.settingsError.textContent = 'Connect a model provider first.'
     return
   }
   const session = await window.loam.createSession({ model })
@@ -240,7 +260,10 @@ function openSettings() {
   elements.settingsError.textContent = ''
   if (state.status?.settings) {
     elements.backend.value = state.status.settings.inferenceBackend || 'localpalace'
-    $('#tool-permissions').disabled = elements.backend.value === 'airllm'
+    elements.cloudProvider.value = state.status.settings.cloudProvider || 'openrouter'
+    elements.cloudApiKey.value = ''
+    elements.cloudModelId.value = state.status.settings.cloudModelId || ''
+    updateProviderSettings()
     elements.localPalaceUrl.value = state.status.settings.localPalaceBaseUrl || 'http://127.0.0.1:8000'
     elements.url.value = state.status.settings.ollamaBaseUrl
     elements.airllmModel.value = state.status.settings.airllmModel || ''
@@ -262,6 +285,9 @@ async function saveSettings() {
     const allowedTools = [...document.querySelectorAll('.permission-list input[type="checkbox"]:checked')].map((input) => input.value)
     const settings = await window.loam.saveSettings({
       inferenceBackend: elements.backend.value,
+      cloudProvider: elements.cloudProvider.value,
+      cloudApiKey: elements.cloudApiKey.value,
+      cloudModelId: elements.cloudModelId.value,
       localPalaceBaseUrl: elements.localPalaceUrl.value,
       ollamaBaseUrl: elements.url.value,
       airllmModel: elements.airllmModel.value,
@@ -273,6 +299,8 @@ async function saveSettings() {
       allowedTools,
     })
     state.status.settings = settings
+    elements.cloudApiKey.value = ''
+    updateProviderSettings()
     elements.dialog.close()
     await connect()
   } catch (error) { elements.settingsError.textContent = error.message }
@@ -340,12 +368,13 @@ $('#close-gguf-bottom').addEventListener('click', () => $('#gguf-dialog').close(
 $('#gguf-dialog').addEventListener('click', (event) => { if (event.target === $('#gguf-dialog')) $('#gguf-dialog').close() })
 $('#settings-button').addEventListener('click', openSettings)
 elements.backend.addEventListener('change', () => {
-  $('#tool-permissions').disabled = elements.backend.value === 'airllm'
+  updateProviderSettings()
   elements.settingsError.textContent = ''
   if (elements.backend.value === 'airllm' && state.status?.totalMemory <= 4.5 * 1024 ** 3) {
     elements.settingsError.textContent = 'This laptop has 4 GB total RAM. AirLLM may exhaust host memory; a small Q4 Ollama model is the recommended path.'
   }
 })
+elements.cloudProvider.addEventListener('change', updateProviderSettings)
 $('#workspace-chip').addEventListener('click', () => $('#choose-workspace').click())
 $('#choose-workspace').addEventListener('click', async () => {
   const workspace = await window.loam.chooseWorkspace()
