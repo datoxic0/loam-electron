@@ -48,3 +48,18 @@ test('TEST-005 session IDs and message order are durable', () => {
   store.close()
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('analytics outbox survives restarts and removes acknowledged batches', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loam-analytics-'))
+  const file = path.join(dir, 'loam.sqlite')
+  let store = new Store(file)
+  const run = { run_id: 'stable-run-id', source: 'loam', task_type: 'agent_chat', total_ms: 12 }
+  store.enqueueAnalytics(run)
+  store.close()
+  store = new Store(file)
+  assert.deepEqual(store.pendingAnalytics(), [run])
+  store.markAnalyticsSent(['stable-run-id'])
+  assert.deepEqual(store.pendingAnalytics(), [])
+  store.close()
+  fs.rmSync(dir, { recursive: true, force: true })
+})

@@ -4,6 +4,7 @@ const path = require('node:path')
 const os = require('node:os')
 const fs = require('node:fs')
 const { spawn } = require('node:child_process')
+const { randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { app, BrowserWindow, dialog, ipcMain } = require('electron')
 const { Store } = require('../src/store.cjs')
@@ -69,6 +70,18 @@ function localPalaceToken() {
 
 function localPalaceClient() {
   return new LocalPalaceClient(store.getSetting('localPalaceBaseUrl') || 'http://127.0.0.1:8000', localPalaceToken())
+}
+
+async function flushAnalyticsOutbox() {
+  if (!store || isSelfCheck) return
+  const runs = store.pendingAnalytics(100)
+  if (!runs.length) return
+  try {
+    const client = localPalaceClient()
+    await client.health({ timeoutMs: 1000 })
+    await client.ingestAnalyticsRuns(runs)
+    store.markAnalyticsSent(runs.map((run) => run.run_id))
+  } catch { /* Keep the durable outbox for the next best-effort retry. */ }
 }
 
 async function ensureLocalPalace() {
@@ -267,6 +280,9 @@ function registerIpc() {
     const assistantMessage = store.addMessage(sessionId, 'assistant', '', { status: 'streaming', provider: backendName(backend) })
     sendToRenderer('chat:assistant-start', { sessionId, message: assistantMessage })
     let completeText = ''
+    const metrics = { run_id: randomUUID(), source: 'loam', backend: backend === 'localpalace' ? 'localpalace' : backend, model: session.model, quantization: null, task_type: 'agent_chat', route_db: 'sqlite', started_at: new Date().toISOString(), tool_call_count: 0, tool_calls_valid: null, exit_status: 'ok', error_class: null }
+    const startedMs = Date.now()
+    const onMetricDelta = () => { if (metrics.ttft_ms == null) metrics.ttft_ms = Date.now() - startedMs }
 
     try {
       if (backend === 'localpalace') {
@@ -296,6 +312,7 @@ function registerIpc() {
             model: session.model,
             signal: controller.signal,
             onDelta: (delta) => {
+              onMetricDelta()
               completeText += delta
               sendToRenderer('chat:delta', { sessionId, messageId: assistantMessage.id, delta })
             },
@@ -329,6 +346,7 @@ function registerIpc() {
             model: session.model,
             signal: controller.signal,
             onDelta: (delta) => {
+              onMetricDelta()
               completeText += delta
               sendToRenderer('chat:delta', { sessionId, messageId: assistantMessage.id, delta })
             },
@@ -371,6 +389,7 @@ function registerIpc() {
           signal: controller.signal,
           tools: rounds < MAX_TOOL_ROUNDS ? TOOL_DEFINITIONS.filter((tool) => allowedTools.includes(tool.function.name)) : [],
           onDelta: (delta) => {
+            onMetricDelta()
             completeText += delta
             sendToRenderer('chat:delta', { sessionId, messageId: assistantMessage.id, delta })
           },
@@ -395,6 +414,7 @@ function registerIpc() {
           return { ok: true, messageId: assistantMessage.id }
         }
         if (rounds >= MAX_TOOL_ROUNDS) throw new Error('The model kept requesting tools after the allowed three rounds. Its last response was not executed.')
+        metrics.tool_call_count += result.toolCalls.length
 
         store.finishMessage(assistantMessage.id, completeText, { status: 'tool-calls', tool_calls: result.toolCalls })
         messages.push({ role: 'assistant', content: completeText, tool_calls: result.toolCalls })
@@ -430,6 +450,8 @@ function registerIpc() {
       }
     } catch (error) {
       const cancelled = controller.signal.aborted
+      metrics.exit_status = cancelled ? 'cancelled' : 'failed'
+      metrics.error_class = String(error?.name || 'Error').slice(0, 128)
       const status = cancelled ? 'cancelled' : 'failed'
       const detail = cancelled ? 'Response stopped.' : (error.message || 'The local model request failed.')
       const existing = store.getMessage(assistantMessage.id)
@@ -437,6 +459,9 @@ function registerIpc() {
       sendToRenderer('chat:assistant-finish', { sessionId, messageId: assistantMessage.id, status, error: detail })
       return { ok: false, error: detail }
     } finally {
+      metrics.completed_at = new Date().toISOString()
+      metrics.total_ms = Date.now() - startedMs
+      try { store.enqueueAnalytics(metrics); void flushAnalyticsOutbox() } catch { /* Metrics never affect chat completion. */ }
       activeChats.delete(sessionId)
     }
   })
@@ -559,6 +584,8 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  const analyticsRetry = setInterval(() => { void flushAnalyticsOutbox() }, 60_000)
+  analyticsRetry.unref?.()
   store = new Store(path.join(app.getPath('userData'), 'loam.sqlite'))
   if (isSelfCheck) store.setSetting('workspace', app.getPath('userData'))
   registerIpc()
