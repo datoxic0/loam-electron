@@ -31,6 +31,7 @@ class Store {
       CREATE INDEX IF NOT EXISTS events_session_created ON events(session_id, created_at);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, datetime('now'));
       INSERT OR IGNORE INTO settings(key, value) VALUES ('ollamaBaseUrl', '"http://127.0.0.1:11434"');
+      CREATE TABLE IF NOT EXISTS analytics_outbox (run_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, created_at TEXT NOT NULL);
     `)
     this.statements = {
       create: this.db.prepare('INSERT INTO sessions(id,title,model,created_at,updated_at) VALUES(?,?,?,?,?)'),
@@ -47,6 +48,9 @@ class Store {
       event: this.db.prepare('INSERT INTO events(id,session_id,kind,payload_json,created_at) VALUES(?,?,?,?,?)'),
       setting: this.db.prepare('SELECT value FROM settings WHERE key=?'),
       setSetting: this.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'),
+      enqueueAnalytics: this.db.prepare(`INSERT INTO analytics_outbox(run_id,payload_json,created_at) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET payload_json=excluded.payload_json`),
+      pendingAnalytics: this.db.prepare('SELECT run_id,payload_json FROM analytics_outbox ORDER BY created_at LIMIT ?'),
+      deleteAnalytics: this.db.prepare('DELETE FROM analytics_outbox WHERE run_id=?'),
     }
   }
 
@@ -118,6 +122,20 @@ class Store {
   }
 
   setSetting(key, value) { this.statements.setSetting.run(key, JSON.stringify(value)) }
+
+  enqueueAnalytics(run) {
+    this.statements.enqueueAnalytics.run(run.run_id, JSON.stringify(run), new Date().toISOString())
+  }
+  pendingAnalytics(limit = 100) {
+    return this.statements.pendingAnalytics.all(Math.max(1, Math.min(100, limit))).map((row) => JSON.parse(row.payload_json))
+  }
+  markAnalyticsSent(runIds) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const runId of runIds) this.statements.deleteAnalytics.run(runId)
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
+  }
 
   _event(sessionId, kind, payload) {
     this.statements.event.run(id('evt'), sessionId, kind, JSON.stringify(payload), new Date().toISOString())

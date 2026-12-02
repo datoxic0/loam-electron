@@ -53,6 +53,11 @@ class LocalPalaceClient {
     return result
   }
 
+  async ingestAnalyticsRuns(runs) {
+    if (!Array.isArray(runs) || !runs.length || runs.length > 100) throw new Error('Analytics batches must contain 1 to 100 runs.')
+    return this.request('/api/analytics/runs', { method: 'POST', body: { runs }, timeoutMs: 5000 })
+  }
+
   async checkConnection() {
     await this.health({ timeoutMs: 3000 })
     const tags = await this.request('/api/ollama/tags', { timeoutMs: 10000 })
