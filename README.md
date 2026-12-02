@@ -1,6 +1,6 @@
 # Loam
 
-Loam is a local-first desktop agent workspace for models served by Ollama. It is a fresh Electron implementation with a dedicated main/preload/renderer boundary and SQLite persistence.
+Loam is a local-first desktop agent workspace for local and cloud models. It is a fresh Electron implementation with a dedicated main/preload/renderer boundary and SQLite persistence.
 
 ## Related project
 
@@ -10,8 +10,9 @@ Loam is a local-first desktop agent workspace for models served by Ollama. It is
 
 - Windows 10 or 11 (the current build target)
 - Node.js 24.22 or newer for development and test scripts
-- Ollama running on this machine or a private network address, with at least one model installed
+- Ollama running on this machine or a private network address, with at least one model installed, for local inference
 - Optional AirLLM provider: Python plus the AirLLM dependencies described below
+- Optional cloud-only use: your own provider API key (Ollama is not required when using a cloud provider)
 
 ## Run
 
@@ -46,9 +47,30 @@ of total RAM, Loam recommends the smallest installed chat model that fits its
 rough estimate. AirLLM currently supports plain chat only; Ollama or LocalPalace
 is required for workspace tool calling.
 
+### Cloud model providers
+
+Choose **Cloud API** in Connection settings to use OpenRouter, NVIDIA NIM,
+TokenRouter, Google Gemini API, or Groq. Loam lists models where the provider
+offers model discovery and lets you specify a preferred model ID for catalogs
+that do not. Model IDs and free-tier availability change, so Loam does not ship
+a stale hard-coded cloud catalog or promise fixed quotas. OpenRouter provides
+the `openrouter/free` auto-router. TokenRouter is a gateway: its free gateway
+plan does not make upstream model inference free; upstream provider keys and
+charges can apply.
+
+Cloud keys are encrypted using Electron's operating-system credential store
+and stored under the app's user-data directory. The app never returns a key to
+the renderer after saving it. When Cloud API is selected, the conversation
+history, enabled tool schemas, approved tool requests, and tool results are
+sent to that provider. A local check blocks messages that look like they
+contain API credentials or private keys. Loam never silently fails over to a
+different provider; switch back to LocalPalace or Ollama for private content.
+Free access and rate limits vary by provider, model, region, and account, so
+check that provider's current terms and dashboard.
+
 ## Data and privacy
 
-Session data is stored in `loam.sqlite` under Electron's per-user application data folder. The first milestone accepts only loopback and private-network Ollama addresses. It does not configure cloud providers or send prompts to public APIs. The memory fit notice is a rough estimate based on Ollama's reported model size and current free system memory.
+Session data is stored in `loam.sqlite` under Electron's per-user application data folder. The memory fit notice is a rough estimate based on Ollama's reported model size and current free system memory. Cloud use is opt-in by selecting Cloud API; the provider receives the conversation contents described above.
 
 ## Checks
 
