@@ -129,7 +129,34 @@ function messageNode(message) {
   if (!message.content && message.metadata?.status === 'streaming') content.classList.add('pending')
   body.append(meta, content)
   article.append(avatar, body)
+  renderHarnessSummary(message, article)
   return article
+}
+
+function renderHarnessSummary(message, article) {
+  if (!message?.metadata?.localPalaceTaskId) return
+  if (!article) return
+  const body = article.querySelector('.message-body')
+  if (!body) return
+  let summary = body.querySelector('.harness-summary')
+  if (!summary) {
+    summary = document.createElement('details')
+    summary.className = 'harness-summary'
+    summary.open = true
+    const heading = document.createElement('summary')
+    const log = document.createElement('pre')
+    log.className = 'harness-log'
+    summary.append(heading, log)
+    body.append(summary)
+  }
+  const heading = summary.querySelector('summary')
+  const log = summary.querySelector('.harness-log')
+  const entries = Array.isArray(message.metadata.harnessOutput) ? message.metadata.harnessOutput : []
+  const seconds = Math.max(0, Math.round(Number(message.metadata.localPalaceElapsedMs || 0) / 1000))
+  const outcome = message.metadata.status === 'complete' ? 'completed' : message.metadata.status === 'failed' ? 'failed' : message.metadata.status === 'cancelled' ? 'stopped' : 'running'
+  heading.textContent = `LocalPalace task ${outcome} · ${entries.length} log entries${seconds ? ` · ${seconds}s` : ''}`
+  log.textContent = entries.map((item) => String(item.line || '')).join('\n')
+  scrollToBottom()
 }
 
 function renderMessages() {
@@ -454,17 +481,26 @@ window.loam.onChatStatus(({ sessionId, messageId, message }) => {
   }
 })
 window.loam.onProviderProgress(({ message }) => setConnection('checking', message))
-window.loam.onAssistantFinish(({ sessionId, messageId, status, error }) => {
+window.loam.onAssistantFinish(({ sessionId, messageId, status, error, metadata }) => {
   if (state.session?.id !== sessionId) return
   const message = state.messages.find((item) => item.id === messageId)
-  if (message) message.metadata.status = status
+  if (message) message.metadata = { ...message.metadata, ...(metadata || {}), status }
   if (error && message?.content) message.content += `\n\n${error}`
   else if (error && message) message.metadata.error = error
   if (error) {
     const node = elements.messages.querySelector(`[data-message-id="${CSS.escape(messageId)}"] .message-content`)
     if (node) { node.textContent = message?.content || error; node.classList.remove('pending') }
   }
+  if (message) renderHarnessSummary(message, elements.messages.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`))
   state.assistantNode = null
+})
+window.loam.onHarnessLine(({ sessionId, messageId, taskId, line, kind }) => {
+  if (state.session?.id !== sessionId) return
+  const message = state.messages.find((item) => item.id === messageId)
+  const article = elements.messages.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)
+  if (!message || !article) return
+  message.metadata = { ...message.metadata, localPalaceTaskId: taskId, harnessOutput: [...(message.metadata.harnessOutput || []), { line, kind }] }
+  renderHarnessSummary(message, article)
 })
 window.loam.onToolEvent((event) => {
   if (state.session?.id !== event.sessionId) return

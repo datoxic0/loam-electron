@@ -35,5 +35,6 @@ contextBridge.exposeInMainWorld('loam', Object.freeze({
   onChatReplace: subscribe('chat:replace'),
   onProviderProgress: subscribe('provider:progress'),
   onToolEvent: subscribe('chat:tool'),
+  onHarnessLine: subscribe('chat:harness-line'),
 }))
 

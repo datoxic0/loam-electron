@@ -317,6 +317,8 @@ function registerIpc() {
     const assistantMessage = store.addMessage(sessionId, 'assistant', '', { status: 'streaming', provider: backendName(backend) })
     sendToRenderer('chat:assistant-start', { sessionId, message: assistantMessage })
     let completeText = ''
+    let localPalaceTaskId = null
+    const harnessOutput = []
     const metrics = { run_id: randomUUID(), source: 'loam', backend: backend === 'cloud' ? store.getSetting('cloudProvider') : backend === 'localpalace' ? 'localpalace' : backend, model: session.model, quantization: null, task_type: 'agent_chat', route_db: 'sqlite', started_at: new Date().toISOString(), tool_call_count: 0, tool_calls_valid: null, exit_status: 'ok', error_class: null }
     const startedMs = Date.now()
     const onMetricDelta = () => { if (metrics.ttft_ms == null) metrics.ttft_ms = Date.now() - startedMs }
@@ -329,48 +331,31 @@ function registerIpc() {
     try {
       if (backend === 'localpalace') {
         const client = await ensureLocalPalace()
-        const mappings = store.getSetting('localPalaceSessionIds') || {}
-        let remoteConversationId = mappings[sessionId]
-        if (!remoteConversationId) {
-          sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, message: 'Creating a LocalPalace conversation…' })
-          const remote = await client.createConversation(store.getSession(sessionId)?.title || 'Loam conversation', controller.signal)
-          remoteConversationId = remote.id
-          mappings[sessionId] = remoteConversationId
-          store.setSetting('localPalaceSessionIds', mappings)
-        }
-        const reasoningPasses = normalizeReviewPasses(store.getSetting('reasoningPasses') || 1)
-        let result
-        for (let pass = 1; pass <= reasoningPasses; pass += 1) {
-          let passPrompt = prompt
-          if (pass > 1) {
-            const draft = completeText
-            passPrompt = buildReviewPrompt(prompt, draft, pass, reasoningPasses)
-            completeText = ''
-            sendToRenderer('chat:replace', { sessionId, messageId: assistantMessage.id, content: '' })
-            sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, message: `Review pass ${pass} of ${reasoningPasses} · asking LocalPalace to check its draft…` })
-          }
-          result = await client.streamChat(remoteConversationId, {
-            content: passPrompt,
-            model: session.model,
-            signal: controller.signal,
-            onDelta: (delta) => {
-              onMetricDelta()
-              completeText += delta
-              sendToRenderer('chat:delta', { sessionId, messageId: assistantMessage.id, delta })
-            },
-            onStatus: (status) => sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, ...status }),
-          })
-          recordUsage(result?.usage)
-          if (isExplicitFinalAnswer(completeText)) break
-        }
-        const finalAnswer = cleanFinalAnswer(completeText)
-        if (finalAnswer !== completeText) sendToRenderer('chat:replace', { sessionId, messageId: assistantMessage.id, content: finalAnswer })
-        completeText = finalAnswer
-        store.finishMessage(assistantMessage.id, completeText, {
-          status: 'complete', provider: 'LocalPalace', localPalaceConversationId: remoteConversationId,
-          localPalaceMessageId: result.messageId, filedToMemoryPalace: result.filed, model: result.model, reasoningPasses,
+        sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, message: 'Starting a LocalPalace agent task…' })
+        const result = await client.runHarness(prompt, {
+          model: session.model,
+          signal: controller.signal,
+          onTask: (taskId) => { localPalaceTaskId = taskId },
+          onLine: ({ line, kind }) => {
+            const entry = { line, kind }
+            harnessOutput.push(entry)
+            sendToRenderer('chat:harness-line', { sessionId, messageId: assistantMessage.id, taskId: localPalaceTaskId, ...entry })
+          },
+          onStatus: (status) => sendToRenderer('chat:status', { sessionId, messageId: assistantMessage.id, ...status }),
         })
-        sendToRenderer('chat:assistant-finish', { sessionId, messageId: assistantMessage.id, status: 'complete' })
+        if (!result.content.trim()) throw new Error('LocalPalace finished the task without a final answer. Check its task output for details.')
+        completeText = result.content.trim()
+        onMetricDelta()
+        sendToRenderer('chat:delta', { sessionId, messageId: assistantMessage.id, delta: completeText })
+        store.finishMessage(assistantMessage.id, completeText, {
+          status: 'complete', provider: 'LocalPalace', localPalaceTaskId: result.taskId,
+          localPalaceTaskStatus: result.status, localPalaceElapsedMs: result.elapsedMs,
+          harnessOutput, model: session.model,
+        })
+        sendToRenderer('chat:assistant-finish', {
+          sessionId, messageId: assistantMessage.id, status: 'complete',
+          metadata: { status: 'complete', provider: 'LocalPalace', localPalaceTaskId: result.taskId, localPalaceTaskStatus: result.status, localPalaceElapsedMs: result.elapsedMs, harnessOutput, model: session.model },
+        })
         return { ok: true, messageId: assistantMessage.id, provider: 'LocalPalace' }
       }
 
@@ -502,8 +487,11 @@ function registerIpc() {
       const status = cancelled ? 'cancelled' : 'failed'
       const detail = cancelled ? 'Response stopped.' : (error.message || 'The local model request failed.')
       const existing = store.getMessage(assistantMessage.id)
-      if (existing && existing.metadata?.status === 'streaming') store.finishMessage(assistantMessage.id, completeText, { status, error: detail })
-      sendToRenderer('chat:assistant-finish', { sessionId, messageId: assistantMessage.id, status, error: detail })
+      const finished = existing && existing.metadata?.status === 'streaming' ? store.finishMessage(assistantMessage.id, completeText, {
+        status, error: detail,
+        ...(backend === 'localpalace' ? { provider: 'LocalPalace', localPalaceTaskId, harnessOutput, model: session.model } : {}),
+      }) : existing
+      sendToRenderer('chat:assistant-finish', { sessionId, messageId: assistantMessage.id, status, error: detail, metadata: finished?.metadata })
       return { ok: false, error: detail }
     } finally {
       metrics.completed_at = new Date().toISOString()

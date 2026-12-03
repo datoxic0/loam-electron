@@ -86,6 +86,120 @@ class LocalPalaceClient {
     })
   }
 
+  async runHarness(objective, { model, signal, onTask = () => {}, onLine = () => {}, onStatus = () => {} } = {}) {
+    const startedAt = Date.now()
+    const task = await this.request('/api/harness/run', {
+      method: 'POST', signal, timeoutMs: 15000,
+      body: { objective: String(objective || ''), model },
+    })
+    if (!task?.task_id) throw new Error('LocalPalace did not return a harness task ID.')
+    onTask(task.task_id)
+    if (!this.WebSocketImpl) throw new Error('This Electron runtime does not provide WebSocket support.')
+    const wsUrl = new URL(`/api/harness/stream/${encodeURIComponent(task.task_id)}`, this.baseUrl)
+    wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+    if (this.token) wsUrl.searchParams.set('token', this.token)
+    const socket = new this.WebSocketImpl(wsUrl.href)
+    let settled = false
+    let timeout
+    let statusTimer
+    let fallbackStarted = false
+    const seenLines = new Map()
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timeout)
+        clearInterval(statusTimer)
+        signal?.removeEventListener('abort', abort)
+        socket.removeEventListener('open', open)
+        socket.removeEventListener('message', message)
+        socket.removeEventListener('error', error)
+        socket.removeEventListener('close', close)
+      }
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn(value)
+        try { socket.close() } catch { /* socket may already be closed */ }
+      }
+      const emitLine = (line, kind = 'info') => {
+        const text = String(line || '').trim()
+        if (!text) return
+        const key = `${kind}\n${text}`
+        seenLines.set(key, (seenLines.get(key) || 0) + 1)
+        onLine({ line: text, kind })
+        onStatus({ phase: 'harness', elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000), message: text.slice(0, 240) })
+      }
+      const startHttpFallback = async (streamIssue) => {
+        if (fallbackStarted || settled) return
+        fallbackStarted = true
+        try { socket.close() } catch { /* already closed */ }
+        onStatus({ phase: 'harness', elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000), message: 'Stream disconnected; checking the LocalPalace task record…' })
+        let failures = 0
+        let lastError = null
+        try {
+          while (!settled) {
+            try {
+              const snapshot = await this.request(`/api/harness/task/${encodeURIComponent(task.task_id)}`, { signal, timeoutMs: 5000 })
+              failures = 0
+              lastError = null
+              for (const item of Array.isArray(snapshot.output) ? snapshot.output : []) {
+                const kind = String(item.kind || 'info')
+                const line = String(item.line || '').trim()
+                const key = `${kind}\n${line}`
+                const alreadySeen = seenLines.get(key) || 0
+                if (alreadySeen) seenLines.set(key, alreadySeen - 1)
+                else emitLine(line, kind)
+              }
+              if (snapshot.done) {
+                if (snapshot.status !== 'completed') throw new Error(String(snapshot.error || `LocalPalace task ended with status: ${snapshot.status || 'unknown'}.`))
+                finish(resolve, { taskId: task.task_id, content: String(snapshot.result || ''), status: snapshot.status, elapsedMs: Date.now() - startedAt })
+                return
+              }
+            } catch (error) {
+              if (settled) return
+              if (signal?.aborted) throw signal.reason || error
+              lastError = error
+              failures += 1
+              if (failures >= 3) throw new Error(`WebSocket stream failed (${streamIssue}); task status polling also failed: ${lastError.message}`)
+            }
+            await new Promise((wait) => setTimeout(wait, 1500))
+          }
+        } catch (error) {
+          finish(reject, error)
+        }
+      }
+      const abort = () => finish(reject, signal.reason || new Error('Response stopped. The LocalPalace task may continue in its task history.'))
+      const open = () => onStatus({ phase: 'harness', elapsedSeconds: 0, message: `LocalPalace task ${task.task_id.slice(0, 8)} started.` })
+      const error = () => { void startHttpFallback('WebSocket error') }
+      const close = (event) => { if (!settled) void startHttpFallback(`WebSocket closed${event?.code ? ` with code ${event.code}` : ''}${event?.reason ? `: ${event.reason}` : ''}`) }
+      const message = (event) => {
+        let packet
+        try { packet = JSON.parse(String(event.data)) } catch { finish(reject, new Error('LocalPalace sent malformed harness data.')); return }
+        if (packet.type === 'line') {
+          emitLine(packet.line, packet.kind || 'info')
+        } else if (packet.type === 'error') finish(reject, new Error(String(packet.error || 'LocalPalace harness failed.')))
+        else if (packet.type === 'done') {
+          if (packet.status !== 'completed' && packet.status !== 'ok') {
+            finish(reject, new Error(String(packet.error || `LocalPalace task ended with status: ${packet.status || 'unknown'}.`)))
+            return
+          }
+          finish(resolve, { taskId: task.task_id, content: String(packet.result || ''), status: packet.status, elapsedMs: Date.now() - startedAt })
+        }
+      }
+      timeout = setTimeout(() => finish(reject, new Error('LocalPalace task is still running after 20 minutes. Check its task history for the latest output.')), 20 * 60_000)
+      statusTimer = setInterval(() => {
+        const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000)
+        onStatus({ phase: 'harness', elapsedSeconds, message: `LocalPalace agent is working · ${elapsedSeconds}s elapsed` })
+      }, 5000)
+      signal?.addEventListener('abort', abort, { once: true })
+      socket.addEventListener('open', open)
+      socket.addEventListener('message', message)
+      socket.addEventListener('error', error)
+      socket.addEventListener('close', close)
+      if (signal?.aborted) abort()
+    })
+  }
+
   streamChat(conversationId, { content, model, signal, onDelta = () => {}, onStatus = () => {} }) {
     if (!this.WebSocketImpl) return Promise.reject(new Error('This Electron runtime does not provide WebSocket support.'))
     if (!Number.isInteger(Number(conversationId))) return Promise.reject(new Error('LocalPalace conversation ID is invalid.'))

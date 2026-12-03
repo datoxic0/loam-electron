@@ -58,3 +58,69 @@ test('TEST-028 streams actual LocalPalace WebSocket tokens and completion', asyn
   assert.equal(result.filed, true)
   assert.equal(statuses[0].phase, 'inference')
 })
+
+test('LocalPalace harness starts an agent task and streams its complete log and result', async () => {
+  let streamUrl = ''
+  class HarnessSocket extends EventTarget {
+    constructor(url) { super(); streamUrl = url; setImmediate(() => this.dispatchEvent(new Event('open'))) }
+    close() {}
+  }
+  const requests = []
+  const client = new LocalPalaceClient('http://127.0.0.1:8000', 'harness-token', {
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options })
+      return { ok: true, json: async () => ({ task_id: 'task-123', status: 'running' }) }
+    },
+    WebSocketImpl: HarnessSocket,
+  })
+  const socket = HarnessSocket
+  const original = socket.prototype.addEventListener
+  socket.prototype.addEventListener = function (type, listener, options) {
+    original.call(this, type, listener, options)
+    if (type === 'open') setImmediate(() => {
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'line', kind: 'info', line: 'Reading project files' }) }))
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'line', kind: 'ok', line: 'FINAL ANSWER: Task successful' }) }))
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'done', status: 'completed', result: 'Task successful' }) }))
+    })
+  }
+  try {
+    const lines = []
+    const result = await client.runHarness('Create a proof file', { model: 'tiny-model', onLine: (line) => lines.push(line.line) })
+    assert.equal(requests[0].url, 'http://127.0.0.1:8000/api/harness/run')
+    assert.deepEqual(JSON.parse(requests[0].options.body), { objective: 'Create a proof file', model: 'tiny-model' })
+    assert.equal(requests[0].options.headers.authorization, 'Bearer harness-token')
+    assert.equal(streamUrl, 'ws://127.0.0.1:8000/api/harness/stream/task-123?token=harness-token')
+    assert.deepEqual(lines, ['Reading project files', 'FINAL ANSWER: Task successful'])
+    assert.equal(result.content, 'Task successful')
+    assert.equal(result.status, 'completed')
+  } finally { socket.prototype.addEventListener = original }
+})
+
+test('LocalPalace harness recovers task completion over HTTP if the WebSocket drops', async () => {
+  class BrokenSocket extends EventTarget {
+    constructor() { super(); setImmediate(() => { this.dispatchEvent(new Event('open')); setImmediate(() => this.dispatchEvent(new Event('error'))) }) }
+    close() {}
+  }
+  const requests = []
+  const client = new LocalPalaceClient('http://127.0.0.1:8000', '', {
+    fetchImpl: async (url) => {
+      requests.push(url)
+      if (url.endsWith('/api/harness/run')) return { ok: true, json: async () => ({ task_id: 'task-recover', status: 'running' }) }
+      return { ok: true, json: async () => ({
+        task_id: 'task-recover', status: 'completed', done: true, result: 'File created successfully.', error: null,
+        output: [
+          { kind: 'info', line: '[tool] write_file(...)' },
+          { kind: 'ok', line: 'Wrote 123 bytes to Samkelo.txt' },
+          { kind: 'info', line: 'FINAL ANSWER:' },
+        ],
+      }) }
+    },
+    WebSocketImpl: BrokenSocket,
+  })
+  const lines = []
+  const result = await client.runHarness('Create a file', { model: 'small', onLine: (item) => lines.push(item.line) })
+  assert.ok(requests.includes('http://127.0.0.1:8000/api/harness/task/task-recover'))
+  assert.deepEqual(lines, ['[tool] write_file(...)', 'Wrote 123 bytes to Samkelo.txt', 'FINAL ANSWER:'])
+  assert.equal(result.content, 'File created successfully.')
+  assert.equal(result.status, 'completed')
+})
